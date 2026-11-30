@@ -6,7 +6,9 @@ A preset holds scoring only. The map (shapefile, columns, reference plan),
 plan size (districts, tolerance) and chain settings (iterations, seed, moves,
 annealing) stay out, so one preset can be tried on any map. Hinge is left out
 too: its threshold is a seat count tied to one map. County-edge bias is the one
-sampling setting kept, since it pairs with County Congruence.
+sampling setting kept, since it pairs with County Congruence, and re-anchoring
+(``[reanchor]``) the one schedule, since what it does is only meaningful
+against the weights in the same file.
 
 Sections are keyed by the ScoreConfig field stem. Each score stores `enabled`
 separately from `weight`, so a disabled score keeps its weight on a round-trip.
@@ -35,6 +37,7 @@ PRESET_VERSION = 1
 PRESET_MARKER = "mosaic_preset"   # top-level key holding PRESET_VERSION
 
 _DIRECTIONS = ("fair", "favor_dem", "favor_rep")
+_REANCHOR_MODES = ("off", "level", "influence")
 _PARTIES = ("dem", "rep")
 _FOCUS = ("none", "rep", "dem")
 
@@ -81,6 +84,12 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
                  "quadratic_penalty": (False, None)},
     "opportunity": {"midpoint": (0.44, None), "steepness": (0.05, None),
                     "solid": (0.55, None), "smart_targets": (True, None)},
+    # Re-anchored weights (mosaic.reanchor). A schedule, not a score, and
+    # kept here for the same reason county_bias is: what it does is only
+    # meaningful against the weights in the same file. Off by default, so a
+    # preset written before this existed loads as it always did.
+    "reanchor": {"mode": ("off", _REANCHOR_MODES), "gamma": (1.0, None),
+                 "clamp": (4.0, None), "damping": (0.5, None)},
 }
 
 
@@ -104,6 +113,9 @@ NUMERIC_BOUNDS = {
     ("opportunity", "midpoint"): (0.30, 0.65),
     ("opportunity", "steepness"): (0.01, 0.15),
     ("opportunity", "solid"): (0.45, 0.65),
+    ("reanchor", "gamma"): (-1.0, 1.0),
+    ("reanchor", "clamp"): (1.0, 20.0),
+    ("reanchor", "damping"): (0.0, 1.0),
 }
 
 
@@ -224,9 +236,14 @@ def write_preset(path: Path | str, preset: dict[str, dict[str, Any]]) -> None:
 
 def run_settings(preset: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Preset values that live on RunConfig rather than ScoreConfig."""
-    cb = validate_preset(preset)["county_bias"]
+    p = validate_preset(preset)
+    cb, ra = p["county_bias"], p["reanchor"]
     return {"county_bias_enabled": cb["enabled"],
-            "county_bias": float(cb["multiplier"])}
+            "county_bias": float(cb["multiplier"]),
+            "reanchor_mode": ra["mode"],
+            "reanchor_gamma": float(ra["gamma"]),
+            "reanchor_clamp": float(ra["clamp"]),
+            "reanchor_damping": float(ra["damping"])}
 
 
 def to_score_config(preset: dict[str, dict[str, Any]], **overrides: Any) -> ScoreConfig:

@@ -230,11 +230,12 @@ class RunHistory:
         """Offer one iteration. Cheap when it is not due: it only remembers
         the newest iteration so the series can still end exactly there.
 
-        ``extra`` is for series a run produces on its own schedule rather than
-        per plan: the collinearity epoch summaries (see EPOCH_SERIES), which
-        exist once per epoch. The run hands over the newest values on every
-        tick, so each is a step that holds until the next epoch rather than a
-        lone point with gaps on both sides.
+        ``extra`` is for series the run works out for itself rather than
+        reading off the plan score: the collinearity epoch summaries (see
+        EPOCH_SERIES), which exist once per epoch and are handed over on
+        every tick so each reads as a step rather than a lone point, and the
+        plan's total under the user's own weights, which is not the total on
+        the plan when the chain is being steered with re-anchored ones.
         """
         if self.due(iteration):
             rate = accept_rate() if accept_rate is not None else None
@@ -267,11 +268,15 @@ class RunHistory:
         if accept_rate is not None and ACCEPTANCE in self.wanted():
             values[ACCEPTANCE] = accept_rate
         if extra:
-            # Not gated by `wanted`: these are not read off a plan score, so
-            # no weight switches them on. The run only produces them when it
-            # is keeping an epoch log, which is the gate.
+            # Not gated by `wanted`: a series here is one the run worked out
+            # for itself rather than read off a plan score, so no weight
+            # switches it on, and the run only offers it when it has it. It
+            # overrides the plan's own value where the two name the same
+            # series -- a re-anchored run computes the Score series itself,
+            # because the total on the plan is the one the chain was steered
+            # with and the chart is of the weights the user set.
             values.update((k, float(v)) for k, v in extra.items()
-                          if k in EPOCH_SERIES)
+                          if k in ALL_SERIES)
         return values
 
 

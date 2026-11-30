@@ -66,6 +66,15 @@ class SharedState:
     # Annealing config (set by GUI before run)
     annealing_config: AnnealingConfig = field(default_factory=AnnealingConfig)
 
+    # Re-anchored weights (mosaic.reanchor): "off" | "level" | "influence".
+    # A schedule like the Tolerance Ratchet, frozen at run start. Off means
+    # the chain accepts proposals on the weights the user set, which is what
+    # it has always done.
+    reanchor_mode: str = "off"
+    reanchor_gamma: float = 1.0        # how much of the correction to take
+    reanchor_clamp: float = 4.0        # band around the user's own weights
+    reanchor_damping: float = 0.5      # share of the way there, in log space
+
     # Run progress
     current_iteration: int = 0
     successful_steps: int = 0

@@ -400,6 +400,13 @@ class EnsembleMixin:
                 "flip_enabled": s.flip_enabled,
                 "flip_midpoint": s.flip_midpoint,
                 "tree_mode": s.tree_mode,
+                "reanchor": s.reanchor_mode,
+                "reanchor_gamma": (s.reanchor_gamma
+                                   if s.reanchor_mode != "off" else None),
+                "reanchor_clamp": (s.reanchor_clamp
+                                   if s.reanchor_mode != "off" else None),
+                "reanchor_damping": (s.reanchor_damping
+                                     if s.reanchor_mode != "off" else None),
                 "hot_start": hot_name or None,
                 "locked_districts": [d + 1 for d in s.hot_start_locked_districts],
             },
