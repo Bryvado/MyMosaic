@@ -791,6 +791,10 @@ class PanelsMixin:
                 "muted",
             )
 
+    # Two bars per row (level share and influence share), so each is a little
+    # under half a slot and the pair sits inside one category.
+    _BAR_W = 0.36
+
     # Score Contributors groups, in order: one per goal, then the two things
     # no goal owns. Hinge is its own row because it belongs to no goal, and
     # "Other scores" collects the advanced metrics (Cut Edges, Polsby-Popper,
@@ -805,6 +809,16 @@ class PanelsMixin:
         if key in self._CONTRIB_GROUP_TITLES:
             return self._CONTRIB_GROUP_TITLES[key]
         return G.GOALS_BY_ID[key].title(self._place_unit)
+
+    @staticmethod
+    def _faded_bar_theme(rgba):
+        """One bar colour at a third of its opacity."""
+        r, g, b, a = rgba
+        with dpg.theme() as theme:
+            with dpg.theme_component(dpg.mvBarSeries):
+                dpg.add_theme_color(dpg.mvPlotCol_Fill, (r, g, b, a // 3),
+                                    category=dpg.mvThemeCat_Plots)
+        return theme
 
     def _build_score_contrib_panel(self):
         """Horizontal bars grouped by goal, over a table of shares.
@@ -838,11 +852,19 @@ class PanelsMixin:
                         category=dpg.mvThemeCat_Plots,
                     )
             self._contrib_goal_themes.append(t)
+        # The influence bar is the same hue at a third of the opacity, so the
+        # pair reads as two readings of one goal rather than as two goals.
+        # Which is which is in the plot's own line, not in a legend.
+        self._contrib_infl_goal_themes = [
+            self._faded_bar_theme(_CONTRIB_GOAL_COLORS[key])
+            for key in self.CONTRIB_GROUPS]
+        self._contrib_infl_bar_themes = [
+            self._faded_bar_theme(rgba) for _name, rgba in _CONTRIB_BAR_METRICS]
 
         # Width is pinned (min_size[0] == max_size[0]): the category axis is
         # sized for the group names, and a fixed width keeps the intro text's
         # wrap and the table's columns in step with it. Height stays draggable.
-        w = 396
+        w = 454
         with dpg.window(
             label="Score Contributors", tag="panel_score_contrib",
             show=False, width=w, height=520,
@@ -851,8 +873,11 @@ class PanelsMixin:
             on_close=lambda: dpg.set_value(self._panel_contrib_item, False),
         ):
             self.theme.text(
-                "Share of the current total from each goal. Compare the share "
-                "against the strength you set it to.",
+                "Share of the current total from each goal (solid bar), "
+                "against the share of what the search is actually deciding "
+                "on (faded bar). A goal with a large share of the total but "
+                "almost none of the decision is a penalty that never moves. "
+                "Compare both against the strength you set.",
                 "muted",
                 wrap=w - 20,
             )
@@ -873,21 +898,38 @@ class PanelsMixin:
                 with dpg.plot_axis(dpg.mvYAxis, tag="contrib_y",
                                    no_gridlines=True):
                     self._contrib_goal_series = []
+                    self._contrib_infl_goal_series = []
                     for i, key in enumerate(self.CONTRIB_GROUPS):
                         series = dpg.add_bar_series(
-                            [0.0], [float(i + 1)], weight=0.7, horizontal=True,
-                            label=f"##cg{i}",
+                            [0.0], [float(i + 1)], weight=self._BAR_W,
+                            horizontal=True, label=f"##cg{i}",
                         )
                         dpg.bind_item_theme(series, self._contrib_goal_themes[i])
                         self._contrib_goal_series.append(series)
+                        infl = dpg.add_bar_series(
+                            [0.0], [float(i + 1)], weight=self._BAR_W,
+                            horizontal=True, label=f"##cgi{i}", show=False,
+                        )
+                        dpg.bind_item_theme(
+                            infl, self._contrib_infl_goal_themes[i])
+                        self._contrib_infl_goal_series.append(infl)
                     self._contrib_bar_series = []
+                    self._contrib_infl_bar_series = []
                     for i, (name, _) in enumerate(_CONTRIB_BAR_METRICS):
                         s = dpg.add_bar_series(
-                            [0.0], [float(i + 1)], weight=0.7, horizontal=True,
+                            [0.0], [float(i + 1)], weight=self._BAR_W,
+                            horizontal=True,
                             label="##cb{}".format(i), show=False,
                         )
                         dpg.bind_item_theme(s, self._contrib_bar_themes[i])
                         self._contrib_bar_series.append(s)
+                        si = dpg.add_bar_series(
+                            [0.0], [float(i + 1)], weight=self._BAR_W,
+                            horizontal=True,
+                            label="##cbi{}".format(i), show=False,
+                        )
+                        dpg.bind_item_theme(si, self._contrib_infl_bar_themes[i])
+                        self._contrib_infl_bar_series.append(si)
             dpg.set_axis_limits("contrib_x", 0.0, 100.0)
             dpg.set_axis_limits("contrib_y", 0.5, len(self.CONTRIB_GROUPS) + 0.5)
             dpg.add_separator()
@@ -909,9 +951,12 @@ class PanelsMixin:
                                      init_width_or_weight=78)
                 dpg.add_table_column(label="Share", width_fixed=True,
                                      init_width_or_weight=58)
+                dpg.add_table_column(label="Driving", width_fixed=True,
+                                     init_width_or_weight=58)
                 for _ in range(self._CONTRIB_TABLE_ROWS):
                     with dpg.table_row(show=False) as tr:
                         cells = (self.theme.text("", "body"),
+                                 self.theme.text("", "muted"),
                                  self.theme.text("", "muted"),
                                  self.theme.text("", "muted"))
                     self._contrib_table_rows.append((tr, cells))

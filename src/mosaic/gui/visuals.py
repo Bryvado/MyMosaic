@@ -45,6 +45,10 @@ CATALOG: tuple[Visual, ...] = (
     Visual("contrib", "What is driving the score",
            "Each goal's share of the total beside its set strength.",
            "panel_score_contrib"),
+    Visual("collinearity", "How the goals move together",
+           "Which goals a proposal moves the same way, and how many "
+           "independent directions the search really has.",
+           "panel_collinearity"),
     Visual("temperature", "Temperature",
            "Annealing temperature over the run.", "panel_temperature"),
     Visual("entropy", "Entropy",

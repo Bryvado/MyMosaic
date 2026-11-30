@@ -225,22 +225,30 @@ class RunHistory:
         return tuple(self._marks)
 
     def tick(self, iteration: int, plan_score, temperature: float | None = None,
-             accept_rate: Callable[[], float | None] | None = None) -> None:
+             accept_rate: Callable[[], float | None] | None = None,
+             extra: Mapping[str, float] | None = None) -> None:
         """Offer one iteration. Cheap when it is not due: it only remembers
-        the newest iteration so the series can still end exactly there."""
+        the newest iteration so the series can still end exactly there.
+
+        ``extra`` is for series a run produces on its own schedule rather than
+        per plan: the collinearity epoch summaries (see EPOCH_SERIES), which
+        exist once per epoch. The run hands over the newest values on every
+        tick, so each is a step that holds until the next epoch rather than a
+        lone point with gaps on both sides.
+        """
         if self.due(iteration):
             rate = accept_rate() if accept_rate is not None else None
             self.record(iteration,
-                        self._values(plan_score, temperature, rate))
-        self._tail = (iteration, plan_score, temperature)
+                        self._values(plan_score, temperature, rate, extra))
+        self._tail = (iteration, plan_score, temperature, extra)
 
     def tail(self) -> tuple[int, dict[str, float]] | None:
         """The newest iteration's values, recorded or not: (iteration, values).
         The chart of the live plan (the Comet Plot's dot) ends here."""
         if self._tail is None or self._config is None:
             return None
-        iteration, plan_score, temperature = self._tail
-        return iteration, self._values(plan_score, temperature, None)
+        iteration, plan_score, temperature, extra = self._tail
+        return iteration, self._values(plan_score, temperature, None, extra)
 
     def wanted(self) -> frozenset:
         """Series to record now: the always-on ones, those whose score has a
@@ -251,12 +259,19 @@ class RunHistory:
             self._keys = wanted_keys(self._config, self.extra)
         return self._keys
 
-    def _values(self, plan_score, temperature, accept_rate) -> dict:
+    def _values(self, plan_score, temperature, accept_rate,
+                extra: Mapping[str, float] | None = None) -> dict:
         values = plan_values(plan_score, self._config, self.wanted())
         if temperature is not None:
             values[TEMPERATURE] = temperature
         if accept_rate is not None and ACCEPTANCE in self.wanted():
             values[ACCEPTANCE] = accept_rate
+        if extra:
+            # Not gated by `wanted`: these are not read off a plan score, so
+            # no weight switches them on. The run only produces them when it
+            # is keeping an epoch log, which is the gate.
+            values.update((k, float(v)) for k, v in extra.items()
+                          if k in EPOCH_SERIES)
         return values
 
 
@@ -381,8 +396,40 @@ _FIELDS: dict[str, Callable] = {
     "congruence_asian_history": lambda p: p.congruence_asian,
 }
 
+# ── Collinearity epochs ──────────────────────────────────────────────────────
+# Produced once per epoch rather than once per plan (see mosaic.collinearity),
+# and handed to `tick` as `extra`. One series for the whole run's effective
+# objectives, and one per score for its share of what the search is deciding
+# on and for the weight actually steering it.
+
+EFFECTIVE_OBJECTIVES = "effective_objectives_history"
+
+
+def influence_series(term: str) -> str:
+    """The series holding one term's influence share."""
+    return f"influence_{term}_history"
+
+
+def steer_weight_series(term: str) -> str:
+    """The series holding the weight one term is being steered with, which is
+    the base weight unless the run is re-anchoring them."""
+    return f"steer_weight_{term}_history"
+
+
+def _epoch_series() -> frozenset:
+    from mosaic.scoring.terms import TERM_KEYS
+
+    return frozenset(
+        {EFFECTIVE_OBJECTIVES}
+        | {influence_series(t) for t in TERM_KEYS}
+        | {steer_weight_series(t) for t in TERM_KEYS})
+
+
+EPOCH_SERIES: frozenset = _epoch_series()
+
 # Every series a run can record.
-ALL_SERIES: frozenset = frozenset(_FIELDS) | {TEMPERATURE, ACCEPTANCE}
+ALL_SERIES: frozenset = (frozenset(_FIELDS) | {TEMPERATURE, ACCEPTANCE}
+                         | EPOCH_SERIES)
 
 
 def wanted_keys(score_config, extra: Iterable[str] = ()) -> frozenset:
