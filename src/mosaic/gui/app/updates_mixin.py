@@ -1,6 +1,7 @@
 """Per-frame UI refresh: live plots, tables, and status labels."""
 from mosaic import history as H
 from mosaic.gui.choice_radio import RADIO_HELP
+from mosaic.scoring.terms import TERM_LABELS
 
 from ._common import (
     _PHASE_ATTR,
@@ -1091,18 +1092,28 @@ class UpdatesMixin:
         if dpg.is_item_shown("panel_score_contrib"):
             with self.state._lock:
                 bd = dict(self.state.score_breakdown)
+                report = self.state.collinearity
             preset, states = self._goal_snapshot()
             groups = self._contrib_groups(bd, preset)
             total = sum(v for _k, items in groups for _n, v in items)
             detail = bool(dpg.get_value(self._contrib_detail))
+            # The collinearity log keys its shares by term; the bars and the
+            # table are keyed by the breakdown's display names, which is what
+            # TERM_LABELS translates.
+            influence = (None if report is None else
+                         {TERM_LABELS[k]: v
+                          for k, v in report.all.influence.items()
+                          if k in TERM_LABELS})
             sig = (detail, self._place_unit, round(total, 4),
                    tuple((k, tuple((n, round(v, 5)) for n, v in items))
                          for k, items in groups),
+                   None if report is None else report.iteration,
                    tuple(sorted((g, s.label, s.exact)
                                 for g, s in states.items())))
             if sig != self._contrib_sig:
                 self._contrib_sig = sig
-                self._render_score_contrib(groups, total, states, detail)
+                self._render_score_contrib(groups, total, states, detail,
+                                           influence)
 
         # Partisanship panel — live bar chart from current assignment
         if dpg.is_item_shown("panel_partisanship"):
@@ -1175,6 +1186,7 @@ class UpdatesMixin:
                 dpg.set_axis_limits("win_chance_y", 0.0, 100.0)
 
         self._update_likely_seats()
+        self._update_collinearity()
 
         # District Info table — per-district metrics for the current plan
         self._update_district_info_table()

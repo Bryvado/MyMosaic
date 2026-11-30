@@ -109,6 +109,11 @@ class SharedState:
     # Score breakdown: metric name → % of total weighted score (updated by runner)
     score_breakdown: dict = field(default_factory=dict)
     best_score_breakdown: dict = field(default_factory=dict)
+    # The newest closed collinearity epoch (mosaic.collinearity.EpochReport),
+    # or None before the first one. What the Visuals card draws: the
+    # correlations between the goals and each one's influence share. Replaced
+    # whole, never mutated, so a reader needs only one lock acquisition.
+    collinearity: object = None
 
     # Map state
     gdf_ready: bool = False                 # pulsed True by runner after full load completes
@@ -216,6 +221,7 @@ class SharedState:
             self.race_score_applicable = {}
             self.score_breakdown = {}
             self.best_score_breakdown = {}
+            self.collinearity = None
             self.initial_assignment = None
             self.run_locked_districts = ()
             self.district_label_map = None

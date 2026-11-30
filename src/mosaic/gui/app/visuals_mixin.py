@@ -14,6 +14,8 @@ import time
 
 from mosaic import likely_seats as LS
 from mosaic.gui import visuals as V
+from mosaic.history import EFFECTIVE_OBJECTIVES
+from mosaic.scoring.terms import TERM_SHORT
 
 from ._common import _SETTINGS_DIR, dpg, log, np
 
@@ -51,6 +53,8 @@ class VisualsMixin:
         self._likely_series: list = []
         self._likely_themes: list = []
         self._visuals_hint = 0
+        self._collin_sig = None
+        self._collin_map = 0
         self._load_visuals()
 
     def _load_visuals(self) -> None:
@@ -89,6 +93,7 @@ class VisualsMixin:
                 with dpg.plot_axis(dpg.mvYAxis, label="Rate (%)", tag="acc_y"):
                     dpg.add_line_series([], [], label="Accepted",
                                         tag="acc_series")
+        self._build_collinearity_panel()
         with dpg.window(tag="panel_likely_seats", show=False, width=300,
                         height=240):
             self._likely_note = self.theme.text("", "muted")
@@ -101,6 +106,59 @@ class VisualsMixin:
                     self._likely_series = [
                         dpg.add_bar_series([], [], weight=0.85)
                         for _ in range(3)]
+
+    def _build_collinearity_panel(self) -> None:
+        """A correlation heatmap over the latest epoch, with the effective-
+        objectives line under it.
+
+        The heatmap answers "are two of my goals the same purchase": a cell
+        near +1 is one lever with two names, a cell near -1 is a tug of war.
+        The line answers "how many independent directions does the search
+        actually have", which is the same question summed up, and it is a line
+        because the answer moves over a run -- early proposals change
+        everything at once, late ones trade one thing off against another.
+        """
+        with dpg.window(tag="panel_collinearity", show=False, width=320,
+                        height=260):
+            self._collin_note = self.theme.text("", "muted")
+            with dpg.plot(height=-62, width=-1, tag="collin_plot",
+                          no_menus=True, no_mouse_pos=True):
+                dpg.add_plot_axis(dpg.mvXAxis, tag="collin_x", no_label=True,
+                                  no_gridlines=True)
+                with dpg.plot_axis(dpg.mvYAxis, tag="collin_y", no_label=True,
+                                   no_gridlines=True):
+                    self._collin_heat = dpg.add_heat_series(
+                        [0.0], 1, 1, scale_min=-1.0, scale_max=1.0,
+                        format="", bounds_min=(0.0, 0.0), bounds_max=(1.0, 1.0))
+            with dpg.plot(height=58, width=-1, tag="collin_eff_plot",
+                          no_menus=True, no_mouse_pos=True):
+                dpg.add_plot_axis(dpg.mvXAxis, tag="collin_eff_x",
+                                  no_label=True)
+                with dpg.plot_axis(dpg.mvYAxis, tag="collin_eff_y",
+                                   no_label=True):
+                    self._collin_eff = dpg.add_line_series(
+                        [], [], label="Independent goals")
+        dpg.bind_colormap("collin_plot", self._collinearity_colormap())
+
+    # Brown through a neutral light tone to teal: a diverging scale whose two
+    # ends carry no party reading, which red and blue cannot do on a map of
+    # redistricting goals. Nine stops, dark to dark, so the sign of a
+    # correlation is legible before its size is.
+    _COLLIN_STOPS = (
+        (102, 72, 24), (147, 107, 42), (191, 153, 85), (223, 198, 149),
+        (240, 238, 232),
+        (160, 206, 198), (102, 176, 168), (41, 134, 126), (16, 90, 86),
+    )
+
+    def _collinearity_colormap(self) -> int:
+        """The heatmap's scale, built once. Dear PyGui owns colormaps for the
+        life of the context, so this is not rebuilt on a theme swap: the
+        scale's own meaning does not follow light and dark."""
+        if not self._collin_map:
+            with dpg.colormap_registry():
+                self._collin_map = dpg.add_colormap(
+                    [[r, g, b, 255] for r, g, b in self._COLLIN_STOPS], False)
+        return self._collin_map
 
     def _build_visuals_row(self) -> None:
         with dpg.group(tag="visuals_row"):
@@ -456,6 +514,66 @@ class VisualsMixin:
             need = V.missing(v, has)
             dpg.set_value(card["line"], need or v.shows)
             self.theme.retoken(card["line"], "warning" if need else "muted")
+
+    # ── How the goals move together ──────────────────────────────────────────
+
+    def _update_collinearity(self) -> None:
+        """Redrawn when a new epoch closes, which is once every few hundred
+        iterations -- so this is a signature check on almost every frame."""
+        if not dpg.is_item_shown("panel_collinearity"):
+            return
+        with self.state._lock:
+            report = self.state.collinearity
+            hist = self.state.history
+            iters, values = hist.columns((EFFECTIVE_OBJECTIVES,))
+        if report is None:
+            if self._collin_sig is not None:
+                self._collin_sig = None
+                dpg.configure_item(self._collin_heat, rows=1, cols=1)
+                dpg.set_value(self._collin_heat, [[0.0]])
+                dpg.set_value(self._collin_eff, [[], []])
+                dpg.set_value(self._collin_note,
+                              "Start a run; the first epoch closes after a "
+                              "few hundred proposals.")
+            return
+        sig = (report.iteration, report.all.terms, len(iters))
+        if sig == self._collin_sig:
+            return
+        self._collin_sig = sig
+        names = report.all.terms
+        m = len(names)
+        corr = report.all.corr
+        # Dear PyGui draws a heat series row by row from the top, so the
+        # matrix is handed over as it reads: the first term at the top left.
+        # The shape travels with configure_item, not with the value, and it
+        # has to be set before a value of the new length arrives.
+        dpg.configure_item(self._collin_heat, rows=m, cols=m,
+                           bounds_min=(0.0, 0.0),
+                           bounds_max=(float(m), float(m)),
+                           scale_min=-1.0, scale_max=1.0)
+        dpg.set_value(self._collin_heat, [[float(x) for x in corr.ravel()]])
+        short = [TERM_SHORT.get(n, n) for n in names]
+        # A cell's centre sits half a unit in; Y ascends, so the labels run
+        # the other way for the first term to read at the top.
+        ticks_x = tuple((s, i + 0.5) for i, s in enumerate(short))
+        ticks_y = tuple((s, m - i - 0.5) for i, s in enumerate(short))
+        dpg.set_axis_ticks("collin_x", ticks_x)
+        dpg.set_axis_ticks("collin_y", ticks_y)
+        dpg.set_axis_limits("collin_x", 0.0, float(m))
+        dpg.set_axis_limits("collin_y", 0.0, float(m))
+        series = values[EFFECTIVE_OBJECTIVES]
+        ok = ~np.isnan(series)
+        dpg.set_value(self._collin_eff,
+                      [iters[ok].astype(float).tolist(), series[ok].tolist()])
+        dpg.fit_axis_data("collin_eff_x")
+        dpg.set_axis_limits("collin_eff_y", 0.0, max(2.0, float(m)))
+        note = (f"{report.all.effective:.1f} independent goals out of {m}, "
+                f"over {report.n} proposals to iteration {report.iteration}.")
+        if report.all.inactive:
+            note += (" Not moving: "
+                     + ", ".join(TERM_SHORT.get(n, n)
+                                 for n in report.all.inactive) + ".")
+        dpg.set_value(self._collin_note, note)
 
     # ── Likely seats ─────────────────────────────────────────────────────────
 

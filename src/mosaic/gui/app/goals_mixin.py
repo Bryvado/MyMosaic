@@ -778,34 +778,58 @@ class GoalsMixin:
         return [(k, buckets[k]) for k in self.CONTRIB_GROUPS if buckets[k]]
 
     def _set_contrib_row(self, i: int, name: str, strength: str,
-                         share: str) -> None:
+                         share: str, driving: str = "") -> None:
         row, cells = self._contrib_table_rows[i]
-        for cell, text in zip(cells, (name, strength, share)):
+        for cell, text in zip(cells, (name, strength, share, driving),
+                              strict=True):
             if dpg.get_value(cell) != text:
                 dpg.set_value(cell, text)
         dpg.configure_item(row, show=True)
 
     def _render_score_contrib(self, groups: list, total: float, states: dict,
-                              detail: bool) -> None:
-        """Draw the grouped bars and the share table. Only called on a change."""
+                              detail: bool, influence: dict | None = None
+                              ) -> None:
+        """Draw the grouped bars and the share table. Only called on a change.
+
+        Two bars per row. The solid one is the goal's share of the current
+        total -- its level. The faded one is its share of the variance of what
+        the search is deciding, from the collinearity log (see
+        mosaic.collinearity): the share of the *differences* the Metropolis
+        test compares, which is what a weight actually buys. The two disagree
+        whenever a penalty is large but still, or small but moving, and that
+        disagreement is the thing worth seeing. ``influence`` is None before
+        the run's first epoch closes, and then only the level bars are drawn.
+        """
         scale = 100.0 / total if total > 0.0 else 0.0
         dpg.configure_item(self._contrib_empty, show=not groups)
+        shares = influence or {}
+
+        def _influence(items) -> float | None:
+            """A group's influence share, as a percentage, or None when none
+            of its scores has one yet."""
+            got = [shares[n] for n, _v in items if n in shares]
+            return sum(got) * 100.0 if got else None
 
         if detail:
             order = [(n, v) for _k, items in groups for n, v in items]
             index = {n: i for i, (n, _c) in enumerate(_CONTRIB_BAR_METRICS)}
             self._place_contrib_bars(
-                self._contrib_bar_series,
-                [(index[n], n, v) for n, v in order], scale)
-            for series in self._contrib_goal_series:
+                self._contrib_bar_series, self._contrib_infl_bar_series,
+                [(index[n], n, v * scale,
+                  None if n not in shares else shares[n] * 100.0)
+                 for n, v in order])
+            for series in (self._contrib_goal_series
+                           + self._contrib_infl_goal_series):
                 dpg.configure_item(series, show=False)
         else:
             index = {k: i for i, k in enumerate(self.CONTRIB_GROUPS)}
             self._place_contrib_bars(
-                self._contrib_goal_series,
+                self._contrib_goal_series, self._contrib_infl_goal_series,
                 [(index[k], self.contrib_group_title(k),
-                  sum(v for _n, v in items)) for k, items in groups], scale)
-            for series in self._contrib_bar_series:
+                  sum(v for _n, v in items) * scale, _influence(items))
+                 for k, items in groups])
+            for series in (self._contrib_bar_series
+                           + self._contrib_infl_bar_series):
                 dpg.configure_item(series, show=False)
 
         row = 0
@@ -814,32 +838,55 @@ class GoalsMixin:
             word = "" if state is None else (
                 state.label if state.exact else "Custom")
             self._set_contrib_row(row, self.contrib_group_title(key), word,
-                                  f"{sum(v for _n, v in items) * scale:.1f}%")
+                                  f"{sum(v for _n, v in items) * scale:.1f}%",
+                                  _pct(_influence(items)))
             row += 1
             if not detail:
                 continue
             for name, value in items:
-                self._set_contrib_row(row, f"    {name}", "",
-                                      f"{value * scale:.1f}%")
+                self._set_contrib_row(
+                    row, f"    {name}", "", f"{value * scale:.1f}%",
+                    _pct(None if name not in shares
+                         else shares[name] * 100.0))
                 row += 1
         for i in range(row, len(self._contrib_table_rows)):
             dpg.configure_item(self._contrib_table_rows[i][0], show=False)
 
     @staticmethod
-    def _place_contrib_bars(series: list, rows: list, scale: float) -> None:
+    def _place_contrib_bars(level: list, infl: list, rows: list) -> None:
         """Lay out one bar set top-down and hide the rest of its series.
 
         Y ascends in the plot, so the first row is drawn at the highest slot.
+        Each row holds a pair: the level bar just above the slot's centre and
+        the influence bar just below it, so the two can be read against each
+        other without a second axis. ``rows`` carries values already as
+        percentages; an influence of None draws no second bar.
         """
         n = len(rows)
         dpg.set_axis_ticks("contrib_y", tuple(
-            (label, float(n - pos)) for pos, (_i, label, _v) in enumerate(rows)))
+            (label, float(n - pos))
+            for pos, (_i, label, _v, _s) in enumerate(rows)))
         dpg.set_axis_limits("contrib_y", 0.5, max(1, n) + 0.5)
+        half = 0.19
         used = set()
-        for pos, (i, _label, value) in enumerate(rows):
-            dpg.set_value(series[i], [[value * scale], [float(n - pos)]])
-            dpg.configure_item(series[i], show=True)
+        for pos, (i, _label, value, share) in enumerate(rows):
+            y = float(n - pos)
+            dpg.set_value(level[i], [[value], [y + half]])
+            dpg.configure_item(level[i], show=True)
+            if share is None:
+                dpg.configure_item(infl[i], show=False)
+            else:
+                dpg.set_value(infl[i], [[share], [y - half]])
+                dpg.configure_item(infl[i], show=True)
             used.add(i)
-        for i, item in enumerate(series):
+        for i, item in enumerate(level):
             if i not in used:
                 dpg.configure_item(item, show=False)
+                dpg.configure_item(infl[i], show=False)
+
+
+def _pct(value: float | None) -> str:
+    """A percentage for the contributors table, or an em dash where the run
+    has not yet produced one. An influence share can be negative -- a score
+    pulling against the rest -- so the sign is kept."""
+    return "--" if value is None else f"{value:.1f}%"

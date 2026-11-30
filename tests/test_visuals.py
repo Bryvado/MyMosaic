@@ -9,7 +9,8 @@ ROW = (300, 700, 900, 200)
 def test_catalogue_covers_the_design():
     titles = {v.title for v in V.CATALOG}
     assert {"Likely seats", "Districts by party share", "Win chance", "Score",
-            "What is driving the score", "Temperature", "Entropy",
+            "What is driving the score", "How the goals move together",
+            "Temperature", "Entropy",
             "Comet plot", "District table", "Batch histogram",
             "Batch scatterplot"} == titles
     assert all(v.shows.endswith(".") and "\n" not in v.shows for v in V.CATALOG)

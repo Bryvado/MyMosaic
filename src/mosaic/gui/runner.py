@@ -11,6 +11,7 @@ import igraph as ig
 import networkx as nx
 import numpy as np
 
+from mosaic import collinearity as CL
 from mosaic.graph import (
     build_adjacency_graph,
     get_cache_path,
@@ -19,7 +20,13 @@ from mosaic.graph import (
     save_cached_graph,
 )
 from mosaic.gui.state import AlgorithmStatus, SharedState
+from mosaic.history import (
+    EFFECTIVE_OBJECTIVES,
+    influence_series,
+    steer_weight_series,
+)
 from mosaic.io.inspect import ShapefileConfig, ShapefileInspection, inspect_shapefile
+from mosaic.paths import output_dir
 from mosaic.recom import create_initial_partition
 from mosaic.recom.annealing import (
     accept_proposal,
@@ -57,6 +64,7 @@ from mosaic.scoring.precompute import (
     precompute_pp_data,
 )
 from mosaic.scoring.reock import ReockData, precompute_reock_data
+from mosaic.scoring.terms import penalties, plan_terms, readers
 
 logging.getLogger("mosaic").addHandler(logging.NullHandler())
 log = logging.getLogger("mosaic")
@@ -107,6 +115,19 @@ def ratchet_step(
     return min(active_tol, max(soft, map_max_dev))
 
 
+# Collinearity log: how long an epoch is. Long enough that a covariance over
+# ~20 penalties is estimated rather than guessed at (500 proposals is the
+# floor), and about a hundred epochs over a long run, so the log reads as a
+# story about the run rather than as one number per run.
+_EPOCH_MIN = 500
+_EPOCH_DIVISOR = 100
+
+
+def epoch_length(max_iterations: int) -> int:
+    """How many iterations one collinearity epoch spans."""
+    return max(_EPOCH_MIN, int(max_iterations) // _EPOCH_DIVISOR)
+
+
 def _build_score_breakdown(ps, cfg) -> dict:
     """Return {metric_name: weighted contribution to the total} for non-zero
     contributors, in _CONTRIB_BAR_METRICS order.
@@ -114,64 +135,15 @@ def _build_score_breakdown(ps, cfg) -> dict:
     Raw weighted values, not percentages. Every component is a 0-floored penalty,
     so these sum to ps.total and the shares the Score Contributors panel derives
     from them sum to exactly 100 over the bars it draws.
+
+    The terms, and the directional penalties re-derived from the raw values
+    PlanScore stores, come from ``mosaic.scoring.terms``; this only names and
+    weights them.
     """
     if ps.total <= 0:
         return {}
-    result = {}
-    def _add(name: str, contrib: float) -> None:
-        if contrib > 0:
-            result[name] = contrib
-    _add("Cut Edges",      cfg.weight_cut_edges * ps.cut_edges)
-    _add("Excess Splits",    cfg.weight_county_excess  * ps.county_excess_score)
-    _add("Single-County Districts", cfg.weight_county_unified * ps.county_unified_score)
-    _add("County Congruence", cfg.weight_holistic_splitting * ps.holistic_splitting)
-    _add("Polsby-Popper", cfg.weight_polsby_popper * ps.polsby_popper)
-    _add("Reock", cfg.weight_reock * ps.reock)
-    _add("Compactness", cfg.weight_holistic_compactness * ps.holistic_compactness)
-    _add("Population Deviation", cfg.weight_pop_deviation * ps.pop_deviation)
-    _add("Plan Continuity", cfg.weight_alignment * ps.alignment)
-    # MM / EG breakdown re-uses score_plan's exact math by recomputing the
-    # per-mode penalty from the stored raw values.
-    def _mm_eg_pen(raw: float, mode: str, bound: float) -> float:
-        if mode == "favor_dem":
-            d = max(0.0, min(1.0, (raw + bound) / (2.0 * bound)))
-        elif mode == "favor_rep":
-            d = max(0.0, min(1.0, (bound - raw) / (2.0 * bound)))
-        else:
-            d = min(1.0, abs(raw) / bound)
-        return (d * d if cfg.partisan_quadratic_penalty else d) * 100.0
-    if cfg.weight_mean_median:
-        _add("Mean-Median",    cfg.weight_mean_median *
-             _mm_eg_pen(ps.mean_median, cfg.mm_mode, cfg.mm_bound))
-    if cfg.weight_efficiency_gap:
-        _add("Efficiency Gap", cfg.weight_efficiency_gap *
-             _mm_eg_pen(ps.efficiency_gap, cfg.eg_mode, cfg.eg_bound))
-    if cfg.weight_dem_seats:
-        _add("Dem Seats", cfg.weight_dem_seats * ps.dem_seats_penalty)
-    if cfg.weight_partisan_bias:
-        _add("Partisan Bias", cfg.weight_partisan_bias *
-             _mm_eg_pen(ps.partisan_bias, cfg.pbias_mode, cfg.pbias_bound))
-    _add("Partisan Gini", cfg.weight_partisan_gini * ps.partisan_gini)
-    _add("Proportionality",
-         cfg.weight_holistic_proportionality * ps.holistic_proportionality)
-    _add("Competitiveness",
-         cfg.weight_holistic_competitiveness * ps.holistic_competitiveness)
-    if cfg.weight_majority_chance_dem:
-        _add("D Majority", cfg.weight_majority_chance_dem *
-             (1.0 - ps.majority_chance_dem) ** 1.5 * 100)
-    if cfg.weight_majority_chance_rep:
-        _add("R Majority", cfg.weight_majority_chance_rep *
-             (1.0 - ps.majority_chance_rep) ** 1.5 * 100)
-    if cfg.weight_hinge:
-        _add("Partisan Hinge", cfg.weight_hinge * (1.0 - ps.hinge_chance) ** 1.5 * 100)
-    if cfg.weight_representation:
-        _add("Electoral Opportunity", cfg.weight_representation * ps.representation)
-    if cfg.weight_minority_cohesion:
-        _add("Neighborhood Severance", cfg.weight_minority_cohesion * ps.minority_cohesion)
-    if cfg.weight_community_congruence:
-        _add("Community Dispersion",
-             cfg.weight_community_congruence * ps.community_congruence)
-    return result
+    return {t.label: t.contribution for t in plan_terms(ps, cfg)
+            if t.contribution > 0}
 
 
 class AlgorithmRunner:
@@ -621,6 +593,26 @@ class AlgorithmRunner:
                                           cache.current.reock_score)
         return skw, cache
 
+    def _open_epoch_csv(self, terms) -> "CL.EpochCsv":
+        """The run's collinearity log, one row per epoch.
+
+        Named for when the run started, under ``output/run_logs``, so a run's
+        log sits beside the exports of the plan it produced and nothing
+        overwrites a previous run. A file that cannot be created is not worth
+        a failed run: the log says so and the writer becomes a no-op, which is
+        what ``EpochCsv.write`` does before ``open``.
+        """
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        path = output_dir() / "run_logs" / f"{stamp}_collinearity.csv"
+        writer = CL.EpochCsv(path=path, terms=tuple(terms))
+        try:
+            writer.open()
+        except OSError as exc:
+            log.warning("Could not write the collinearity log to %s: %s",
+                        path, exc)
+            return CL.EpochCsv(path="", terms=tuple(terms))
+        return writer
+
     def run_algorithm(self):
         """Main ReCom + annealing loop."""
         if self.graph is None or self.populations is None or self.graph_ctx is None:
@@ -786,6 +778,10 @@ class AlgorithmRunner:
                 )
 
         worse_window: deque[int] = deque(maxlen=_ACCEPTANCE_WINDOW)
+        # Opened once the first plan is scored (the term list comes from it);
+        # named out here so the `finally` below can close it whichever way the
+        # run ends.
+        epoch_csv = None
 
         try:
             # ── Initial partition ────────────────────────────────────────────
@@ -841,6 +837,28 @@ class AlgorithmRunner:
             current_ps = score_plan(cut_edge_indices, score_config,
                                     assignment=assignment, **_skw)
 
+            # ── Collinearity log ─────────────────────────────────────────
+            # One observation per valid proposal, summarized per epoch: do the
+            # scores the weights name move together, against each other, or
+            # independently (see mosaic.collinearity). The terms are the ones
+            # with a weight now, and they are fixed for the run so the matrix
+            # and the CSV's columns stay one rectangle.
+            _terms = tuple(term.key for term in plan_terms(current_ps,
+                                                           score_config))
+            _reads = readers(_terms)
+            delta_log = CL.DeltaLog(_terms, epoch_length(max_iterations))
+            epoch_csv = self._open_epoch_csv(_terms)
+            # The current plan's penalties, kept so a proposal costs one read
+            # rather than two. Refreshed wherever current_ps is replaced.
+            _current_pen = np.array(penalties(current_ps, score_config, _reads),
+                                    dtype=np.float64)
+            # The newest epoch's series values, handed to the history on every
+            # tick so each reads as a step rather than a lone point.
+            _epoch_values: dict[str, float] = {}
+            log.info("Collinearity log: %d terms, epochs of %d iterations%s",
+                     len(_terms), delta_log.epoch,
+                     f" -> {epoch_csv.path}" if epoch_csv.path else "")
+
             self.state.update(
                 status=AlgorithmStatus.RUNNING,
                 status_message="Running ReCom...",
@@ -891,6 +909,34 @@ class AlgorithmRunner:
                     return None
                 return sum(worse_window) / len(worse_window)
 
+            def _close_epoch() -> None:
+                """End the epoch at this iteration and start a new one.
+
+                Writes the row, publishes the series, and leaves the log
+                empty. Called at every epoch boundary, and early on a manual
+                reweight: the weights the covariance was gathered under have
+                just stopped being the weights, so an epoch that straddled
+                the change would describe neither objective.
+                """
+                nonlocal _epoch_values
+                report = delta_log.close(iteration, _steer_weights())
+                if report is None:
+                    return
+                epoch_csv.write(report)
+                values = {EFFECTIVE_OBJECTIVES: report.all.effective}
+                for term, share in report.all.influence.items():
+                    values[influence_series(term)] = share
+                for term, weight in report.weights.items():
+                    values[steer_weight_series(term)] = weight
+                _epoch_values = values
+                with self.state._lock:
+                    self.state.collinearity = report
+
+            def _steer_weights() -> dict:
+                """The weights the chain is accepting proposals on."""
+                return {term.key: term.weight
+                        for term in plan_terms(current_ps, score_config)}
+
             def _reweight(new_config) -> None:
                 """Switch the running chain to ``new_config``.
 
@@ -902,7 +948,12 @@ class AlgorithmRunner:
                 merely applied.
                 """
                 nonlocal score_config, _skw, compactness_cache, current_ps
+                nonlocal _current_pen
                 old_total = current_ps.total
+
+                # 0. The epoch so far was gathered under the old weights; it
+                #    is closed here rather than allowed to straddle the change.
+                _close_epoch()
 
                 # 1. Everything the weights decide, for the plan on screen.
                 _skw, compactness_cache = self._prepare_scoring(
@@ -911,6 +962,18 @@ class AlgorithmRunner:
                 current_ps = score_plan(cut_edge_indices, new_config,
                                         assignment=assignment, **_skw)
                 breakdown = _build_score_breakdown(current_ps, new_config)
+                _current_pen = np.array(
+                    penalties(current_ps, new_config, _reads),
+                    dtype=np.float64)
+                # A score switched on mid-run has no column in a log whose
+                # rectangle was fixed at run start. Say so once rather than
+                # let the log read as complete.
+                _added = [term.key for term in plan_terms(current_ps, new_config)
+                          if term.key not in _terms]
+                if _added:
+                    log.info("Collinearity log does not cover %s: the log's "
+                             "terms are fixed at run start.",
+                             ", ".join(_added))
 
                 # 3. The best plan, in the new units too. The two totals are
                 #    only comparable once both have been re-scored, and the
@@ -987,6 +1050,9 @@ class AlgorithmRunner:
                      and current_ps.total > 0.0 else ""),
                 )
 
+            # Named before the loop so the closures above (the ratchet, the
+            # epoch) hold even for a run of no iterations at all.
+            iteration = 0
             for iteration in range(1, max_iterations + 1):
                 # Launch Watch: re-anchor temperature after the first N iters
                 # using the post-warmup current score rather than the initial.
@@ -1013,6 +1079,7 @@ class AlgorithmRunner:
                     _reweight(_new_config)
                 if _stop:
                     log.info("Stopped by user")
+                    _close_epoch()
                     self.state.update(
                         status=AlgorithmStatus.IDLE,
                         status_message="Stopped",
@@ -1037,6 +1104,7 @@ class AlgorithmRunner:
                             _reweight(_new_config)
                             self.state.update(status=AlgorithmStatus.PAUSED)
                         if _stop:
+                            _close_epoch()
                             self.state.update(
                                 status=AlgorithmStatus.IDLE,
                                 status_message="Stopped",
@@ -1066,6 +1134,7 @@ class AlgorithmRunner:
                 else:
                     _flip_p = 0.0
                 if flip_enabled and np.random.random() < _flip_p:
+                    _move = "flip"
                     new_assignment, valid, new_cut_indices = flip_step_ig(
                         ctx, assignment, self.populations, ideal_pop, active_tolerance,
                         proposal_cut_indices,
@@ -1073,6 +1142,7 @@ class AlgorithmRunner:
                         county_bias=effective_bias,
                     )
                 elif n3_enabled and np.random.random() < n3_probability:
+                    _move = "recom3"
                     new_assignment, valid, new_cut_indices = recom_step_ig_n3(
                         ctx, assignment, self.populations, ideal_pop, active_tolerance,
                         proposal_cut_indices,
@@ -1080,6 +1150,7 @@ class AlgorithmRunner:
                         max_attempts_per_stage=n3_max_attempts_per_stage,
                     )
                 else:
+                    _move = "recom2"
                     new_assignment, valid, new_cut_indices = recom_step_ig(
                         ctx, assignment, self.populations, ideal_pop, active_tolerance,
                         proposal_cut_indices,
@@ -1112,6 +1183,15 @@ class AlgorithmRunner:
                     accepted = True
                     is_worse = False
 
+                # ── Collinearity ─────────────────────────────────────────
+                # One observation per valid proposal: what the proposal would
+                # do to every penalty, whether it was taken, and what made it.
+                _proposed_pen = np.array(
+                    penalties(proposed_ps, score_config, _reads),
+                    dtype=np.float64)
+                delta_log.observe(_proposed_pen - _current_pen, accepted,
+                                  _move, level=_proposed_pen)
+
                 if accepted:
                     if compactness_cache is not None:
                         compactness_cache.accept(compactness_proposal)
@@ -1120,6 +1200,7 @@ class AlgorithmRunner:
                     proposal_cut_indices = (cut_edge_indices if movable_edges is None
                                             else cut_edge_indices[movable_edges[cut_edge_indices]])
                     current_ps = proposed_ps
+                    _current_pen = _proposed_pen
                     self.state.update(
                         current_iteration=iteration,
                         current_flip_rate=_flip_p,
@@ -1143,7 +1224,7 @@ class AlgorithmRunner:
                     self.state.history.tick(
                         iteration, current_ps,
                         ann.temperature if ann is not None else None,
-                        _accept_rate)
+                        _accept_rate, extra=_epoch_values)
                     if ann is not None:
                         self.state.current_temperature = ann.temperature
                         self.state.accepted_worse = ann.accepted_worse
@@ -1167,6 +1248,9 @@ class AlgorithmRunner:
                 if ratchet_strict:
                     _apply_ratchet()
 
+                if delta_log.due(iteration):
+                    _close_epoch()
+
                 _now = time.time()
                 if _now - _last_map_time >= map_render_interval:
                     self.state.update(map_needs_update=True)
@@ -1182,6 +1266,7 @@ class AlgorithmRunner:
                     )
 
             log.info(f"Completed {max_iterations} iterations")
+            _close_epoch()
             self.state.update(
                 status=AlgorithmStatus.COMPLETED,
                 status_message=f"Completed {max_iterations} iterations",
@@ -1204,3 +1289,6 @@ class AlgorithmRunner:
                 status=AlgorithmStatus.ERROR,
                 error_message=f"{type(e).__name__}: {e}  (log: {crash_path})",
             )
+        finally:
+            if epoch_csv is not None:
+                epoch_csv.close()
