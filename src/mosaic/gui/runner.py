@@ -4,6 +4,7 @@ import logging
 import random as _random
 import time
 from collections import deque
+from dataclasses import replace
 from typing import Optional
 
 import geopandas as gpd
@@ -12,6 +13,7 @@ import networkx as nx
 import numpy as np
 
 from mosaic import collinearity as CL
+from mosaic import reanchor as RA
 from mosaic.graph import (
     build_adjacency_graph,
     get_cache_path,
@@ -22,6 +24,7 @@ from mosaic.graph import (
 from mosaic.gui.state import AlgorithmStatus, SharedState
 from mosaic.history import (
     EFFECTIVE_OBJECTIVES,
+    SCORE,
     influence_series,
     steer_weight_series,
 )
@@ -64,7 +67,13 @@ from mosaic.scoring.precompute import (
     precompute_pp_data,
 )
 from mosaic.scoring.reock import ReockData, precompute_reock_data
-from mosaic.scoring.terms import penalties, plan_terms, readers
+from mosaic.scoring.terms import (
+    penalties,
+    plan_terms,
+    readers,
+    term_weights,
+    with_weights,
+)
 
 logging.getLogger("mosaic").addHandler(logging.NullHandler())
 log = logging.getLogger("mosaic")
@@ -625,6 +634,7 @@ class AlgorithmRunner:
          n3_probability, n3_max_attempts_per_stage,
          flip_enabled, flip_midpoint,
          tolerance_ratchet_mode,
+         reanchor_mode, reanchor_gamma, reanchor_clamp, reanchor_damping,
          hot_start_assignment, locked_districts) = self.state.get(
             "num_districts", "pop_tolerance", "max_iterations", "seed",
             "score_config", "annealing_config",
@@ -632,6 +642,8 @@ class AlgorithmRunner:
             "n3_probability", "n3_max_attempts_per_stage",
             "flip_enabled", "flip_midpoint",
             "tolerance_ratchet_mode",
+            "reanchor_mode", "reanchor_gamma", "reanchor_clamp",
+            "reanchor_damping",
             "hot_start_assignment",
             "hot_start_locked_districts",
         )
@@ -646,6 +658,41 @@ class AlgorithmRunner:
             log.info(f"Run seed: {seed}")
         else:
             log.info("Run seed: random (no seed set)")
+
+        # ── The two configs ──────────────────────────────────────────────
+        # base_config is the weights the user set: what the best plan, the
+        # score on screen and the Score chart are judged on, and what a
+        # re-anchor measures its band against. steer_config is what the
+        # chain accepts proposals on. Off -- the default, and what Mosaic has
+        # always done -- they are the same object, and `_base_total` below
+        # short-circuits to score_plan's own number, so an "off" run is the
+        # run it always was down to the last bit.
+        base_config = score_config
+        steer_config = score_config
+        reanchor_mode = reanchor_mode if reanchor_mode in RA.MODES else "off"
+        if reanchor_mode != "off":
+            log.info(
+                "Re-anchoring weights (%s): gamma=%.2f, within "
+                "[1/%.1f, %.1f] of the weights you set, settling %.2f per "
+                "epoch, until %.0f%% of the run. Your weights still decide "
+                "the best plan.",
+                reanchor_mode, reanchor_gamma, reanchor_clamp, reanchor_clamp,
+                reanchor_damping, annealing_config.guide_fraction * 100.0)
+
+        def _base_total(ps) -> float:
+            """One plan's total under the user's own weights.
+
+            From the same PlanScore the chain already has: only the weights
+            differ between the two totals, and a penalty does not depend on
+            what the total charges for it. With re-anchoring off the two
+            configs are one object, so this is score_plan's own number rather
+            than a re-summation of it -- which is what keeps an "off" run
+            bit-identical.
+            """
+            if steer_config is base_config:
+                return ps.total
+            return sum(term.contribution
+                       for term in plan_terms(ps, base_config))
 
         ideal_pop = self.populations.sum() / num_districts
         ctx = self.graph_ctx
@@ -833,8 +880,8 @@ class AlgorithmRunner:
             # Everything the weights decide, built for this plan. Recreated for
             # every new run, and again on every reweight.
             _skw, compactness_cache = self._prepare_scoring(
-                score_config, assignment)
-            current_ps = score_plan(cut_edge_indices, score_config,
+                steer_config, assignment)
+            current_ps = score_plan(cut_edge_indices, steer_config,
                                     assignment=assignment, **_skw)
 
             # ── Collinearity log ─────────────────────────────────────────
@@ -844,17 +891,25 @@ class AlgorithmRunner:
             # with a weight now, and they are fixed for the run so the matrix
             # and the CSV's columns stay one rectangle.
             _terms = tuple(term.key for term in plan_terms(current_ps,
-                                                           score_config))
+                                                           base_config))
             _reads = readers(_terms)
             delta_log = CL.DeltaLog(_terms, epoch_length(max_iterations))
             epoch_csv = self._open_epoch_csv(_terms)
             # The current plan's penalties, kept so a proposal costs one read
             # rather than two. Refreshed wherever current_ps is replaced.
-            _current_pen = np.array(penalties(current_ps, score_config, _reads),
+            _current_pen = np.array(penalties(current_ps, steer_config, _reads),
                                     dtype=np.float64)
+            # The starting plan's penalties: the one plan whose penalties the
+            # user's weights were set against, and so what a re-anchor holds
+            # each goal's level or influence relative to.
+            _start_pen = dict(zip(_terms, _current_pen.tolist(), strict=True))
+            _current_base = _base_total(current_ps)
             # The newest epoch's series values, handed to the history on every
             # tick so each reads as a step rather than a lone point.
             _epoch_values: dict[str, float] = {}
+            # The user's own weights, by term: what a re-anchor measures its
+            # band against. Replaced with base_config on a manual reweight.
+            base = term_weights(base_config)
             log.info("Collinearity log: %d terms, epochs of %d iterations%s",
                      len(_terms), delta_log.epoch,
                      f" -> {epoch_csv.path}" if epoch_csv.path else "")
@@ -863,15 +918,16 @@ class AlgorithmRunner:
                 status=AlgorithmStatus.RUNNING,
                 status_message="Running ReCom...",
                 current_assignment=assignment.copy(),
-                current_score=current_ps.total,
+                current_score=_current_base,
                 current_cut_edges=current_ps.cut_edges,
                 best_assignment=assignment.copy(),
-                best_score=current_ps.total,
+                best_score=_current_base,
                 best_iteration=0,
                 best_cut_edges=current_ps.cut_edges,
                 best_temperature=0.0,
-                score_breakdown=_build_score_breakdown(current_ps, score_config),
-                best_score_breakdown=_build_score_breakdown(current_ps, score_config),
+                score_breakdown=_build_score_breakdown(current_ps, base_config),
+                best_score_breakdown=_build_score_breakdown(current_ps,
+                                                            base_config),
             )
 
             # ── Annealing init ───────────────────────────────────────────────
@@ -891,9 +947,10 @@ class AlgorithmRunner:
             # Bounded and decimating: which series are kept depends on which
             # scores are on, and the first point is the starting plan.
             with self.state._lock:
-                self.state.history.begin_run(score_config)
+                self.state.history.begin_run(base_config)
                 self.state.history.tick(
-                    0, current_ps, ann.temperature if ann is not None else None)
+                    0, current_ps, ann.temperature if ann is not None else None,
+                    extra={SCORE: _current_base})
 
             # ── Main loop ────────────────────────────────────────────────────
             self.state.update(start_time=time.time())
@@ -901,6 +958,15 @@ class AlgorithmRunner:
 
             _last_map_time = 0.0
             _launch_watch_fired = False
+            # When re-anchoring may act. Launch Watch is the run's own marker
+            # for "the opening is over", so adaptation starts after it has
+            # fired; with no Launch Watch to wait for -- annealing off, or the
+            # option off -- the same iteration serves, so the setting is never
+            # silently inert. It stops at the guide point, where Guided
+            # cooling reaches its target temperature.
+            _reanchor_from = annealing_config.launch_watch_iter
+            _reanchor_until = int(annealing_config.guide_fraction
+                                  * max_iterations)
 
             def _accept_rate():
                 """Share of recent worse moves accepted; None until there are
@@ -909,8 +975,11 @@ class AlgorithmRunner:
                     return None
                 return sum(worse_window) / len(worse_window)
 
-            def _close_epoch() -> None:
+            def _close_epoch():
                 """End the epoch at this iteration and start a new one.
+
+                Returns the epoch's report, or None when nothing was
+                observed.
 
                 Writes the row, publishes the series, and leaves the log
                 empty. Called at every epoch boundary, and early on a manual
@@ -921,7 +990,7 @@ class AlgorithmRunner:
                 nonlocal _epoch_values
                 report = delta_log.close(iteration, _steer_weights())
                 if report is None:
-                    return
+                    return None
                 epoch_csv.write(report)
                 values = {EFFECTIVE_OBJECTIVES: report.all.effective}
                 for term, share in report.all.influence.items():
@@ -931,11 +1000,54 @@ class AlgorithmRunner:
                 _epoch_values = values
                 with self.state._lock:
                     self.state.collinearity = report
+                return report
+
+            def _reanchor_now(report) -> None:
+                """Nudge the steering weights from the epoch just closed.
+
+                A light path on purpose, not a reweight: only the weights
+                change, and nothing a score needs computing depends on how
+                much the total charges for it. So ``_prepare_scoring`` is not
+                rebuilt, the history is not reconfigured, the reweight count
+                does not move and the run stays replayable from its seed --
+                the schedule is part of the run, the way the Tolerance
+                Ratchet is, not an edit to it.
+
+                The current plan is not re-scored either. Its penalties did
+                not change, and the rescale inside ``reanchor`` chose the one
+                common factor that leaves this plan's steering total where it
+                was, so the total is corrected arithmetically from the
+                penalties already in hand and the temperature keeps its
+                meaning.
+                """
+                nonlocal steer_config, current_ps
+                result = RA.reanchor(
+                    reanchor_mode, base, _steer_weights(), _start_pen, report,
+                    gamma=reanchor_gamma, clamp=reanchor_clamp,
+                    damping=reanchor_damping)
+                if result is None:
+                    return
+                steer_config = with_weights(base_config, result.weights)
+                w = np.array([result.weights[t] for t in _terms],
+                             dtype=np.float64)
+                current_ps = replace(current_ps,
+                                     total=float(_current_pen @ w))
+                _bound = [t for t, r in result.relative.items()
+                          if r >= reanchor_clamp - 1e-9
+                          or r <= 1.0 / reanchor_clamp + 1e-9]
+                log.info(
+                    "Re-anchored at iteration %d (%s): %s%s%s",
+                    iteration, reanchor_mode,
+                    ", ".join(f"{t} x{result.relative[t]:.2f}"
+                              for t in _terms if t in result.relative),
+                    f"; all x{result.scale:.3f} to hold the total"
+                    if abs(result.scale - 1.0) > 1e-9 else "",
+                    f"; at the limit: {', '.join(_bound)}" if _bound else "")
 
             def _steer_weights() -> dict:
                 """The weights the chain is accepting proposals on."""
                 return {term.key: term.weight
-                        for term in plan_terms(current_ps, score_config)}
+                        for term in plan_terms(current_ps, steer_config)}
 
             def _reweight(new_config) -> None:
                 """Switch the running chain to ``new_config``.
@@ -947,8 +1059,9 @@ class AlgorithmRunner:
                 drift, which is what makes the change usable mid-run instead of
                 merely applied.
                 """
-                nonlocal score_config, _skw, compactness_cache, current_ps
-                nonlocal _current_pen
+                nonlocal base_config, steer_config, _skw, compactness_cache
+                nonlocal current_ps, _current_pen, _current_base, _start_pen
+                nonlocal base, _epoch_values
                 old_total = current_ps.total
 
                 # 0. The epoch so far was gathered under the old weights; it
@@ -958,13 +1071,21 @@ class AlgorithmRunner:
                 # 1. Everything the weights decide, for the plan on screen.
                 _skw, compactness_cache = self._prepare_scoring(
                     new_config, assignment)
-                # 2. The current plan, in the new units.
+                # 2. The current plan, in the new units. A manual edit
+                #    replaces the user's weights, so re-anchoring starts over
+                #    from them and from this plan: it is the newest moment at
+                #    which what was set and what it buys agree.
+                base_config = steer_config = new_config
                 current_ps = score_plan(cut_edge_indices, new_config,
                                         assignment=assignment, **_skw)
                 breakdown = _build_score_breakdown(current_ps, new_config)
                 _current_pen = np.array(
                     penalties(current_ps, new_config, _reads),
                     dtype=np.float64)
+                _current_base = current_ps.total
+                _start_pen = dict(zip(_terms, _current_pen.tolist(),
+                                      strict=True))
+                base = term_weights(new_config)
                 # A score switched on mid-run has no column in a log whose
                 # rectangle was fixed at run start. Say so once rather than
                 # let the log read as complete.
@@ -1015,8 +1136,13 @@ class AlgorithmRunner:
                 # 5. The new config takes over for the rest of the loop, and
                 #    the acceptance window starts again: the moves in it were
                 #    judged against the old objective.
-                score_config = new_config
                 worse_window.clear()
+                # The epoch just closed was the old objective's, so its
+                # summaries describe nothing that is still true. The steering
+                # weights are the only ones that carry over, and they are now
+                # the edited ones until the next epoch says otherwise.
+                _epoch_values = {steer_weight_series(t): w
+                                 for t, w in base.items()}
                 with self.state._lock:
                     self.state.score_config = new_config
                     self.state.reweight_count += 1
@@ -1169,7 +1295,7 @@ class AlgorithmRunner:
                     compactness_proposal = compactness_cache.propose(new_assignment)
                     _skw["_compactness_scores"] = (
                         compactness_proposal.pp_score, compactness_proposal.reock_score)
-                proposed_ps = score_plan(new_cut_indices, score_config,
+                proposed_ps = score_plan(new_cut_indices, steer_config,
                                          assignment=new_assignment, **_skw)
 
                 # ── Metropolis acceptance ────────────────────────────────────
@@ -1187,7 +1313,7 @@ class AlgorithmRunner:
                 # One observation per valid proposal: what the proposal would
                 # do to every penalty, whether it was taken, and what made it.
                 _proposed_pen = np.array(
-                    penalties(proposed_ps, score_config, _reads),
+                    penalties(proposed_ps, steer_config, _reads),
                     dtype=np.float64)
                 delta_log.observe(_proposed_pen - _current_pen, accepted,
                                   _move, level=_proposed_pen)
@@ -1201,14 +1327,16 @@ class AlgorithmRunner:
                                             else cut_edge_indices[movable_edges[cut_edge_indices]])
                     current_ps = proposed_ps
                     _current_pen = _proposed_pen
+                    _current_base = _base_total(current_ps)
                     self.state.update(
                         current_iteration=iteration,
                         current_flip_rate=_flip_p,
                         current_assignment=assignment.copy(),
-                        current_score=current_ps.total,
+                        current_score=_current_base,
                         current_cut_edges=current_ps.cut_edges,
                         successful_steps=self.state.successful_steps + 1,
-                        score_breakdown=_build_score_breakdown(current_ps, score_config),
+                        score_breakdown=_build_score_breakdown(current_ps,
+                                                               base_config),
                     )
                 else:
                     self.state.update(current_iteration=iteration,
@@ -1224,21 +1352,26 @@ class AlgorithmRunner:
                     self.state.history.tick(
                         iteration, current_ps,
                         ann.temperature if ann is not None else None,
-                        _accept_rate, extra=_epoch_values)
+                        _accept_rate,
+                        extra={**_epoch_values, SCORE: _current_base})
                     if ann is not None:
                         self.state.current_temperature = ann.temperature
                         self.state.accepted_worse = ann.accepted_worse
                         self.state.rejected_worse = ann.rejected_worse
 
                 # ── Best plan tracking
-                if accepted and current_ps.total < self.state.best_score:
+                # ... on the user's own weights, whatever the chain is being
+                # steered with: a plan is better because it is better by what
+                # the person asked for, not by what the schedule is nudging.
+                if accepted and _current_base < self.state.best_score:
                     self.state.update(
                         best_assignment=assignment.copy(),
-                        best_score=current_ps.total,
+                        best_score=_current_base,
                         best_iteration=iteration,
                         best_cut_edges=current_ps.cut_edges,
                         best_temperature=ann.temperature if ann else 0.0,
-                        best_score_breakdown=_build_score_breakdown(current_ps, score_config),
+                        best_score_breakdown=_build_score_breakdown(
+                            current_ps, base_config),
                     )
                     # Standard ratchet: only new-best plans are eligible.
                     if ratchet_on and not ratchet_strict:
@@ -1249,7 +1382,16 @@ class AlgorithmRunner:
                     _apply_ratchet()
 
                 if delta_log.due(iteration):
-                    _close_epoch()
+                    _report = _close_epoch()
+                    # Re-anchoring waits for the opening of the run to settle
+                    # -- the penalties there are the starting plan's, not the
+                    # run's -- and stops at the guide point, so the last part
+                    # of the run anneals on one fixed objective rather than
+                    # chasing a moving one as the temperature goes to nothing.
+                    if (_report is not None and reanchor_mode != "off"
+                            and iteration > _reanchor_from
+                            and iteration < _reanchor_until):
+                        _reanchor_now(_report)
 
                 _now = time.time()
                 if _now - _last_map_time >= map_render_interval:
@@ -1260,8 +1402,14 @@ class AlgorithmRunner:
                     elapsed = time.time() - self.state.start_time
                     ips = iteration / elapsed if elapsed > 0 else 0
                     temp_str = f", temp={ann.temperature:.3f}" if ann else ""
+                    # The score is the user's own; a re-anchored run also says
+                    # what it is steering on, because that is the number the
+                    # temperature is a scale on.
+                    steer_str = ("" if steer_config is base_config else
+                                 f" (steering {current_ps.total:.1f})")
                     log.info(
-                        f"Iter {iteration}: score={current_ps.total:.1f} "
+                        f"Iter {iteration}: score={_current_base:.1f}"
+                        f"{steer_str} "
                         f"(cuts={current_ps.cut_edges}), {ips:.1f} IPS{temp_str}"
                     )
 

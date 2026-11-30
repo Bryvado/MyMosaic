@@ -178,6 +178,8 @@ class RunnerMixin:
         "_ann_enabled", "_temp_factor", "_cool_mode", "_guide_frac",
         "_target_temp", "_cooling_rate", "_launch_watch_enabled",
         "_launch_watch_iter",
+        "_reanchor_mode", "_reanchor_gamma", "_reanchor_clamp",
+        "_reanchor_damping",
     )
 
     def _live_run_active(self) -> bool:
@@ -462,6 +464,12 @@ class RunnerMixin:
             n3_probability=dpg.get_value(self._n3_pct) / 100.0,
             flip_enabled=dpg.get_value(self._flip_enabled),
             flip_midpoint=dpg.get_value(self._flip_midpoint) / 100.0,
+            reanchor_mode={
+                "Off": "off", "Level": "level", "Influence": "influence",
+            }[dpg.get_value(self._reanchor_mode)],
+            reanchor_gamma=dpg.get_value(self._reanchor_gamma),
+            reanchor_clamp=dpg.get_value(self._reanchor_clamp),
+            reanchor_damping=dpg.get_value(self._reanchor_damping),
         )
         return True
 

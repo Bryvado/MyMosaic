@@ -9,6 +9,11 @@ class TogglesMixin:
         dpg.configure_item("ann_body",
                            show=dpg.get_value(self._ann_enabled))
 
+    def _on_reanchor_mode(self):
+        """Re-anchoring's three settings only mean anything once it is on."""
+        dpg.configure_item("reanchor_controls",
+                           show=dpg.get_value(self._reanchor_mode) != "Off")
+
     def _on_cool_mode(self):
         guided = dpg.get_value(self._cool_mode) == "Guided (recommended)"
         dpg.configure_item("guided_controls", show=guided)
