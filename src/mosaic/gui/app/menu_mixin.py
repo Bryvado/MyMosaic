@@ -343,7 +343,14 @@ class MenuMixin:
         ("opportunity", "steepness", "_opportunity_steepness"),
         ("opportunity", "solid", "_opportunity_solid"),
         ("opportunity", "smart_targets", "_opportunity_smart_targets"),
+        ("reanchor", "gamma", "_reanchor_gamma"),
+        ("reanchor", "clamp", "_reanchor_clamp"),
+        ("reanchor", "damping", "_reanchor_damping"),
     )
+
+    # The one preset value that is a word rather than a number.
+    _REANCHOR_LABELS = {"off": "Off", "level": "Level",
+                        "influence": "Influence"}
 
     # Data a score needs; a preset applied without it is reported by data, not score.
     _PRESET_NEEDS = {
@@ -386,6 +393,8 @@ class MenuMixin:
         p["alignment"]["restrict_to_party"] = bool(
             dpg.get_value(self._alignment_restrict))
         p["pop_deviation"]["safe_harbor"] = dpg.get_value(self._pop_dev_harbor) / 100.0
+        modes = {v: k for k, v in self._REANCHOR_LABELS.items()}
+        p["reanchor"]["mode"] = modes[dpg.get_value(self._reanchor_mode)]
         return p
 
     @staticmethod
@@ -417,6 +426,9 @@ class MenuMixin:
         dpg.set_value(self._alignment_restrict,
                       p["alignment"]["restrict_to_party"]
                       and p["alignment"]["party_focus"] != "none")
+        dpg.set_value(self._reanchor_mode,
+                      self._REANCHOR_LABELS[p["reanchor"]["mode"]])
+        self._on_reanchor_mode()
         self._preset_set(self._pop_dev_harbor,
                          p["pop_deviation"]["safe_harbor"] * 100.0)
         self._sync_harbor_people()

@@ -404,6 +404,62 @@ class PopupsMixin:
             dpg.add_spacer(height=10)
             dpg.add_separator()
             dpg.add_spacer(height=6)
+            self.theme.text("Re-anchor Weights", "heading")
+            self.theme.text(
+                "A weight buys a share of the total, and the penalties shrink "
+                "as the map improves, so a weight set before the run means "
+                "something else by the end of it. This nudges the weights as "
+                "the run goes so each goal keeps the standing you gave it. "
+                "Your own weights are never changed: the best plan is still "
+                "judged on them.",
+                "muted", wrap=430)
+            with dpg.group(horizontal=True):
+                dpg.add_text("Hold each goal's:")
+                self._reanchor_mode = dpg.add_radio_button(
+                    items=["Off", "Level", "Influence"],
+                    default_value="Off", horizontal=True,
+                    callback=self._on_reanchor_mode,
+                )
+            self._tooltip(
+                self._reanchor_mode,
+                "Level: hold each goal's share of the score where it started. "
+                "Influence: hold its share of what the search is actually "
+                "deciding between proposals, which is not the same thing -- a "
+                "large penalty that never moves decides nothing.",
+            )
+            with dpg.group(tag="reanchor_controls", show=False):
+                self._reanchor_gamma = dpg.add_slider_float(
+                    label="Strength", default_value=1.0,
+                    min_value=-1.0, max_value=1.0, format="%.2f", width=200,
+                )
+                self._tooltip(
+                    self._reanchor_gamma,
+                    "How much of the correction to take. 1 holds the level "
+                    "exactly; 0 changes nothing; below 0 leans the other way, "
+                    "letting the goals that are going well take more.",
+                )
+                self._reanchor_clamp = dpg.add_slider_float(
+                    label="Limit (x your weight)", default_value=4.0,
+                    min_value=1.0, max_value=20.0, format="%.1fx", width=200,
+                )
+                self._tooltip(
+                    self._reanchor_clamp,
+                    "No weight may end up more than this many times, or less "
+                    "than this fraction of, the one you set.",
+                )
+                self._reanchor_damping = dpg.add_slider_float(
+                    label="Settling", default_value=0.5,
+                    min_value=0.0, max_value=1.0, format="%.2f", width=200,
+                )
+                self._tooltip(
+                    self._reanchor_damping,
+                    "How far toward the new weights each step moves. Lower "
+                    "values follow the run rather than one stretch of it.",
+                )
+
+            dpg.add_spacer(height=10)
+            dpg.add_separator()
+            dpg.add_spacer(height=6)
             self.theme.text("n=3 ReCom Mix", "heading")
             self._n3_pct = dpg.add_slider_int(
                 label="% of iterations",
