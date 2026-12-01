@@ -3,9 +3,11 @@
 The sibling ``*_mixin.py`` modules form one runtime class with shared ``self``
 state. Private extensions may attach through the optional ``_internal`` seam.
 """
+import time
 from queue import Empty, SimpleQueue
 
 from mosaic.gui.map_style import MapStyle
+from mosaic.perf import GUI as PERF_GUI
 
 from ._common import (
     _DIALOG_BTN_W,
@@ -421,6 +423,7 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         Split out of run() so the headless tests drive the app through the
         same code a real session runs, not a copy of it.
         """
+        _frame_start = time.perf_counter()
         while True:
             try:
                 request = self._session_requests.get_nowait()
@@ -442,6 +445,9 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         self._sync_basemap()
         self._sync_visuals()
         dpg.render_dearpygui_frame()
+        # For the run's performance log: how long the interface thread spent
+        # on this frame, which is time the run may have been waiting on it.
+        PERF_GUI.frame(time.perf_counter() - _frame_start)
 
     def run(self):
         dpg.show_viewport()

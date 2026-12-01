@@ -1,6 +1,7 @@
 """Per-frame UI refresh: live plots, tables, and status labels."""
 from mosaic import history as H
 from mosaic.gui.choice_radio import RADIO_HELP
+from mosaic.perf import GUI as PERF_GUI
 from mosaic.scoring.terms import TERM_LABELS
 
 from ._common import (
@@ -499,7 +500,9 @@ class UpdatesMixin:
                 and _assignment is not None
                 and self.map_view is not None):
             self.map_view.fast_labels = labels_should_be_fast
+            _redraw_start = time.perf_counter()
             self.map_view.render_assignment(_assignment, _n_dist, _initial)
+            PERF_GUI.map_redraw(time.perf_counter() - _redraw_start)
 
         # ── Status / iteration ────────────────────────────────────────────────
         msg = snap["status_message"]

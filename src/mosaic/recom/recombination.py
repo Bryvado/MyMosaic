@@ -213,6 +213,8 @@ def recom_step_ig_n3(
         ctx, assignment, cut_edge_indices, district_a, district_b
     )
     if district_c is None:
+        if _stats is not None:
+            _stats["no_third"] = _stats.get("no_third", 0) + 1
         return assignment, False, cut_edge_indices
 
     merged_nodes = np.flatnonzero(
@@ -232,6 +234,9 @@ def recom_step_ig_n3(
         _nodes_sorted=True,
     )
     if subset_a_new is None:
+        # Stage 1 used every attempt it was allowed.
+        if _stats is not None:
+            _stats["fail_stage1"] = _stats.get("fail_stage1", 0) + 1
         return assignment, False, cut_edge_indices
 
     subset_a_arr = np.array(subset_a_new, dtype=np.int32)
@@ -261,6 +266,9 @@ def recom_step_ig_n3(
             _nodes_sorted=True,
         )
         if subset_b_new is None:
+            # Stage 2's fresh trees used every attempt too.
+            if _stats is not None:
+                _stats["fail_stage2"] = _stats.get("fail_stage2", 0) + 1
             return assignment, False, cut_edge_indices
 
     subset_b_arr = np.array(subset_b_new, dtype=np.int32)

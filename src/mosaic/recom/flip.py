@@ -105,6 +105,7 @@ def flip_step_ig(
     county_array: np.ndarray | None = None,
     county_bias: float = 1.0,
     max_attempts: int = 100,
+    _stats: dict | None = None,
 ) -> tuple[np.ndarray, bool, np.ndarray]:
     """Propose one single-precinct flip move.
 
@@ -131,6 +132,10 @@ def flip_step_ig(
                      flip pivot. Only used when county_array is provided.
         max_attempts: How many random (cut-edge, direction) picks to try
                       before returning failure. Defaults to 100.
+        _stats: Optional dict for the performance log. On return,
+                ``_stats["attempts"]`` is how many picks this call used
+                (0 with no cut edges, ``max_attempts`` on exhaustion).
+                Written, never read: it cannot change what is picked.
 
     Returns:
         (new_assignment, success, new_cut_edge_indices). On exhaustion
@@ -142,6 +147,8 @@ def flip_step_ig(
 
     n_cuts = len(cut_edge_indices)
     if n_cuts == 0:
+        if _stats is not None:
+            _stats["attempts"] = 0
         return assignment, False, cut_edge_indices
 
     lo = ideal_pop * (1.0 - tolerance)
@@ -160,7 +167,7 @@ def flip_step_ig(
         cum_weights = None
         total_weight = 0.0
 
-    for _ in range(max_attempts):
+    for attempt in range(max_attempts):
         # Pick a random cut edge, then a random direction across it.
         if cum_weights is None:
             rand_pos = np.random.randint(n_cuts)
@@ -207,7 +214,11 @@ def flip_step_ig(
         new_assignment = assignment.copy()
         new_assignment[src] = dst_district
         new_cut_edge_indices = ctx.compute_cut_edges(new_assignment)
+        if _stats is not None:
+            _stats["attempts"] = attempt + 1
         return new_assignment, True, new_cut_edge_indices
 
     # Exhausted max_attempts without finding a valid flip.
+    if _stats is not None:
+        _stats["attempts"] = max_attempts
     return assignment, False, cut_edge_indices

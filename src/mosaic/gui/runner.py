@@ -13,6 +13,7 @@ import networkx as nx
 import numpy as np
 
 from mosaic import collinearity as CL
+from mosaic import perf as PF
 from mosaic import reanchor as RA
 from mosaic.graph import (
     build_adjacency_graph,
@@ -602,7 +603,7 @@ class AlgorithmRunner:
                                           cache.current.reock_score)
         return skw, cache
 
-    def _open_epoch_csv(self, terms) -> "CL.EpochCsv":
+    def _open_epoch_csv(self, terms, stamp: str | None = None) -> "CL.EpochCsv":
         """The run's collinearity log, one row per epoch.
 
         Named for when the run started, under ``output/run_logs``, so a run's
@@ -610,8 +611,11 @@ class AlgorithmRunner:
         overwrites a previous run. A file that cannot be created is not worth
         a failed run: the log says so and the writer becomes a no-op, which is
         what ``EpochCsv.write`` does before ``open``.
+
+        ``stamp`` is shared with the run's performance log, so the two files
+        of one run sort together and name each other.
         """
-        stamp = time.strftime("%Y%m%d_%H%M%S")
+        stamp = stamp or time.strftime("%Y%m%d_%H%M%S")
         path = output_dir() / "run_logs" / f"{stamp}_collinearity.csv"
         writer = CL.EpochCsv(path=path, terms=tuple(terms))
         try:
@@ -621,6 +625,25 @@ class AlgorithmRunner:
                         path, exc)
             return CL.EpochCsv(path="", terms=tuple(terms))
         return writer
+
+    def _perf_meta(self, base_config, annealing_config, **run) -> dict:
+        """The run's settings, for the performance log's sidecar.
+
+        Everything someone reading a slow run's log needs in order to know
+        what run it was, without the interface in front of them.
+        """
+        county = self.county_array
+        return {
+            "shapefile": self.state.shapefile_path,
+            "precincts": int(len(self.populations)),
+            "counties": (int(len(np.unique(county)))
+                         if county is not None else None),
+            "edges": int(self.graph_ctx.n_edges),
+            **run,
+            "annealing": dict(vars(annealing_config)),
+            "scores": term_weights(base_config),
+            **PF.environment(),
+        }
 
     def run_algorithm(self):
         """Main ReCom + annealing loop."""
@@ -829,6 +852,11 @@ class AlgorithmRunner:
         # named out here so the `finally` below can close it whichever way the
         # run ends.
         epoch_csv = None
+        # The performance log (mosaic.perf): a no-op until the loop is about
+        # to start, and whenever MOSAIC_PERF=0. `_perf_gauges` is what the
+        # run can say about itself for a row; empty until there is a run.
+        perf = PF.NULL
+        _perf_gauges = dict
 
         try:
             # ── Initial partition ────────────────────────────────────────────
@@ -894,7 +922,8 @@ class AlgorithmRunner:
                                                            base_config))
             _reads = readers(_terms)
             delta_log = CL.DeltaLog(_terms, epoch_length(max_iterations))
-            epoch_csv = self._open_epoch_csv(_terms)
+            _stamp = time.strftime("%Y%m%d_%H%M%S")
+            epoch_csv = self._open_epoch_csv(_terms, _stamp)
             # The current plan's penalties, kept so a proposal costs one read
             # rather than two. Refreshed wherever current_ps is replaced.
             _current_pen = np.array(penalties(current_ps, steer_config, _reads),
@@ -1179,7 +1208,52 @@ class AlgorithmRunner:
             # Named before the loop so the closures above (the ratchet, the
             # epoch) hold even for a run of no iterations at all.
             iteration = 0
+            _flip_p = 0.0
+
+            # ── Performance log ──────────────────────────────────────────
+            # Timing and counting only: nothing below that mentions `perf`
+            # draws a random number, reads one, or decides anything. Opened
+            # last so the first window is the loop and nothing before it.
+            def _perf_gauges() -> dict:
+                return dict(
+                    iteration=iteration,
+                    temperature=ann.temperature if ann is not None else None,
+                    active_tolerance=active_tolerance,
+                    flip_p=_flip_p,
+                    score=_current_base,
+                    best_score=self.state.best_score,
+                    accept_rate=_accept_rate(),
+                    cut_edges=current_ps.cut_edges,
+                    history=self.state.history,
+                )
+
+            perf = PF.open_perf_log(
+                output_dir() / "run_logs", _stamp,
+                self._perf_meta(
+                    base_config, annealing_config,
+                    districts=num_districts, pop_tolerance=tolerance,
+                    tolerance_ratchet_mode=ratchet_mode,
+                    max_iterations=max_iterations, seed=seed,
+                    tree_mode=tree_mode,
+                    county_bias_enabled=county_bias_enabled,
+                    county_bias=effective_bias,
+                    flip_enabled=flip_enabled, flip_midpoint=flip_midpoint,
+                    flip_steepness=_FLIP_STEEPNESS,
+                    n3_enabled=n3_enabled, n3_probability=n3_probability,
+                    n3_max_attempts_per_stage=n3_max_attempts_per_stage,
+                    reanchor_mode=reanchor_mode,
+                    locked_districts=len(locked_districts),
+                    hot_start=hot_start_assignment is not None,
+                    epoch_length=delta_log.epoch,
+                ))
+            if perf.enabled:
+                log.info("Performance log: %s", perf.path)
             for iteration in range(1, max_iterations + 1):
+                # Checked at the top, not the bottom: an invalid proposal
+                # skips the rest of the iteration, and a run whose proposals
+                # are all failing is the one that most needs its rows.
+                if perf.due():
+                    perf.row(**_perf_gauges())
                 # Launch Watch: re-anchor temperature after the first N iters
                 # using the post-warmup current score rather than the initial.
                 if (
@@ -1215,6 +1289,8 @@ class AlgorithmRunner:
                     return
 
                 if _pause:
+                    # The window ends here, so paused time is in no row.
+                    perf.row(**_perf_gauges())
                     _pause_start = time.time()
                     self.state.update(
                         status=AlgorithmStatus.PAUSED,
@@ -1237,6 +1313,7 @@ class AlgorithmRunner:
                                 end_time=time.time(),
                                 pause_time=0.0,
                             )
+                            perf.resume()       # the pause is not run time
                             return
                         if not _pause:
                             break
@@ -1249,6 +1326,7 @@ class AlgorithmRunner:
                         status=AlgorithmStatus.RUNNING,
                         status_message="Running ReCom...",
                     )
+                    perf.resume()
 
                 # ── Proposal dispatch ────────────────────────────────────────
                 # Order: flip wins over n=3, which wins over n=2. Each branch
@@ -1260,34 +1338,41 @@ class AlgorithmRunner:
                 else:
                     _flip_p = 0.0
                 if flip_enabled and np.random.random() < _flip_p:
-                    _move = "flip"
+                    _move, _move_i = "flip", PF.FLIP
+                    perf.lap(PF.CONTROL)
                     new_assignment, valid, new_cut_indices = flip_step_ig(
                         ctx, assignment, self.populations, ideal_pop, active_tolerance,
                         proposal_cut_indices,
                         county_array=self.county_array,
                         county_bias=effective_bias,
+                        _stats=perf.flip_stats,
                     )
                 elif n3_enabled and np.random.random() < n3_probability:
-                    _move = "recom3"
+                    _move, _move_i = "recom3", PF.RECOM3
+                    perf.lap(PF.CONTROL)
                     new_assignment, valid, new_cut_indices = recom_step_ig_n3(
                         ctx, assignment, self.populations, ideal_pop, active_tolerance,
                         proposal_cut_indices,
                         county_array=self.county_array, county_bias=effective_bias,
                         max_attempts_per_stage=n3_max_attempts_per_stage,
+                        _stats=perf.n3_stats,
                     )
                 else:
-                    _move = "recom2"
+                    _move, _move_i = "recom2", PF.RECOM2
+                    perf.lap(PF.CONTROL)
                     new_assignment, valid, new_cut_indices = recom_step_ig(
                         ctx, assignment, self.populations, ideal_pop, active_tolerance,
                         proposal_cut_indices,
                         county_array=self.county_array, county_bias=effective_bias,
                     )
+                perf.proposed(_move_i, valid)
 
                 if not valid:
                     self.state.update(current_iteration=iteration,
                                       current_flip_rate=_flip_p)
                     if ann is not None:
                         cool_temperature(ann)
+                    perf.lap(PF.STATE_UPDATE)
                     continue
 
                 # ── Score proposal ───────────────────────────────────────────
@@ -1295,8 +1380,10 @@ class AlgorithmRunner:
                     compactness_proposal = compactness_cache.propose(new_assignment)
                     _skw["_compactness_scores"] = (
                         compactness_proposal.pp_score, compactness_proposal.reock_score)
+                    perf.lap(PF.CACHE_PROPOSE)
                 proposed_ps = score_plan(new_cut_indices, steer_config,
                                          assignment=new_assignment, **_skw)
+                perf.scored()
 
                 # ── Metropolis acceptance ────────────────────────────────────
                 if ann is not None:
@@ -1308,6 +1395,7 @@ class AlgorithmRunner:
                 else:
                     accepted = True
                     is_worse = False
+                perf.lap(PF.ACCEPT)
 
                 # ── Collinearity ─────────────────────────────────────────
                 # One observation per valid proposal: what the proposal would
@@ -1317,6 +1405,7 @@ class AlgorithmRunner:
                     dtype=np.float64)
                 delta_log.observe(_proposed_pen - _current_pen, accepted,
                                   _move, level=_proposed_pen)
+                perf.lap(PF.COLLINEARITY)
 
                 if accepted:
                     if compactness_cache is not None:
@@ -1328,19 +1417,26 @@ class AlgorithmRunner:
                     current_ps = proposed_ps
                     _current_pen = _proposed_pen
                     _current_base = _base_total(current_ps)
+                    # Built before the update rather than inside its argument
+                    # list, so the plan copy and the breakdown are timed as
+                    # taking the plan and the update as the update.
+                    _shown = assignment.copy()
+                    _breakdown = _build_score_breakdown(current_ps, base_config)
+                    perf.accepted(_move_i)
+                    perf.lap(PF.APPLY)
                     self.state.update(
                         current_iteration=iteration,
                         current_flip_rate=_flip_p,
-                        current_assignment=assignment.copy(),
+                        current_assignment=_shown,
                         current_score=_current_base,
                         current_cut_edges=current_ps.cut_edges,
                         successful_steps=self.state.successful_steps + 1,
-                        score_breakdown=_build_score_breakdown(current_ps,
-                                                               base_config),
+                        score_breakdown=_breakdown,
                     )
                 else:
                     self.state.update(current_iteration=iteration,
                                       current_flip_rate=_flip_p)
+                perf.lap(PF.STATE_UPDATE)
 
                 with self.state._lock:
                     # The display interval is live-editable. Read it under the
@@ -1358,6 +1454,7 @@ class AlgorithmRunner:
                         self.state.current_temperature = ann.temperature
                         self.state.accepted_worse = ann.accepted_worse
                         self.state.rejected_worse = ann.rejected_worse
+                perf.lap(PF.HISTORY)
 
                 # ── Best plan tracking
                 # ... on the user's own weights, whatever the chain is being
@@ -1373,16 +1470,20 @@ class AlgorithmRunner:
                         best_score_breakdown=_build_score_breakdown(
                             current_ps, base_config),
                     )
+                    perf.lap(PF.BEST)
                     # Standard ratchet: only new-best plans are eligible.
                     if ratchet_on and not ratchet_strict:
                         _apply_ratchet()
+                        perf.lap(PF.RATCHET)
 
                 # Strict ratchet: every iteration is eligible.
                 if ratchet_strict:
                     _apply_ratchet()
+                    perf.lap(PF.RATCHET)
 
                 if delta_log.due(iteration):
                     _report = _close_epoch()
+                    perf.lap(PF.EPOCH)
                     # Re-anchoring waits for the opening of the run to settle
                     # -- the penalties there are the starting plan's, not the
                     # run's -- and stops at the guide point, so the last part
@@ -1392,11 +1493,13 @@ class AlgorithmRunner:
                             and iteration > _reanchor_from
                             and iteration < _reanchor_until):
                         _reanchor_now(_report)
+                        perf.lap(PF.REANCHOR)
 
                 _now = time.time()
                 if _now - _last_map_time >= map_render_interval:
                     self.state.update(map_needs_update=True)
                     _last_map_time = _now
+                    perf.lap(PF.STATE_UPDATE)
 
                 if iteration % 100 == 0:
                     elapsed = time.time() - self.state.start_time
@@ -1412,6 +1515,7 @@ class AlgorithmRunner:
                         f"{steer_str} "
                         f"(cuts={current_ps.cut_edges}), {ips:.1f} IPS{temp_str}"
                     )
+                    perf.lap(PF.LOG)
 
             log.info(f"Completed {max_iterations} iterations")
             _close_epoch()
@@ -1440,3 +1544,10 @@ class AlgorithmRunner:
         finally:
             if epoch_csv is not None:
                 epoch_csv.close()
+            # A final row however the run ended -- finished, stopped, reset
+            # while paused, or failed -- so the last stretch before a crash is
+            # on disk. A diagnostic must never mask the error it is recording.
+            try:
+                perf.close(**_perf_gauges())
+            except Exception:
+                log.debug("could not close the performance log", exc_info=True)
