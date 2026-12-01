@@ -1527,20 +1527,35 @@ class AlgorithmRunner:
             )
 
         except Exception as e:
-            from mosaic.crash import write_crash_log
-            crash_path = write_crash_log(
-                e,
-                context={
-                    "phase": "run_algorithm",
-                    "iteration": locals().get("iteration", "?"),
-                    "max_iterations": locals().get("max_iterations", "?"),
-                },
-            )
-            log.error(f"Algorithm error: {e}", exc_info=True)
+            # The status goes first, with the time the run stopped: the
+            # interface reads both to stop presenting the run as live, and
+            # without `end_time` it went on dividing the iteration count by a
+            # clock that kept running, showing a rate falling toward zero as
+            # if the run were still going. Setting it before the crash log
+            # also means a crash log that itself fails cannot leave the run
+            # looking alive.
+            message = f"{type(e).__name__}: {e}"
             self.state.update(
                 status=AlgorithmStatus.ERROR,
-                error_message=f"{type(e).__name__}: {e}  (log: {crash_path})",
+                error_message=message,
+                end_time=time.time(),
             )
+            log.error(f"Algorithm error: {e}", exc_info=True)
+            try:
+                from mosaic.crash import write_crash_log
+                crash_path = write_crash_log(
+                    e,
+                    context={
+                        "phase": "run_algorithm",
+                        "iteration": locals().get("iteration", "?"),
+                        "max_iterations": locals().get("max_iterations", "?"),
+                    },
+                )
+            except Exception:
+                log.warning("Could not write the crash log", exc_info=True)
+            else:
+                self.state.update(
+                    error_message=f"{message}  (log: {crash_path})")
         finally:
             if epoch_csv is not None:
                 epoch_csv.close()

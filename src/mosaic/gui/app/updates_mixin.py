@@ -528,7 +528,16 @@ class UpdatesMixin:
         st = self.state.start_time
         et = self.state.end_time
         pt = self.state.pause_time
-        if st > 0 and cur > 0:
+        if status == AlgorithmStatus.ERROR:
+            # A run that failed has no rate. The tiles stop rather than divide
+            # the iteration count by a clock that keeps running, which read as
+            # a live run slowing toward zero; the status line above says what
+            # went wrong. Time stays at when the run stopped, if it is known.
+            dpg.set_value(self._ips_txt, "--")
+            dpg.set_value(self._eta_txt, "--")
+            if st > 0 and et > st:
+                dpg.set_value(self._time_txt, _fmt_dur(et - st))
+        elif st > 0 and cur > 0:
             if is_running:
                 elapsed = time.time() - st
             elif is_paused and pt > 0:

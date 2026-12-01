@@ -26,6 +26,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from mosaic.scoring.partisan import shortfall_penalty
+
 
 @dataclass(frozen=True)
 class Term:
@@ -67,8 +69,10 @@ def directional_penalty(raw: float, mode: str, bound: float,
 
 def _shortfall(p: float) -> float:
     """A probability charged as its shortfall, the form score_plan uses for
-    Chance of Majority and the Hinge."""
-    return (1.0 - p) ** 1.5 * 100.0
+    Chance of Majority and the Hinge -- the same function, so the two cannot
+    drift apart. Its base is clamped at zero; see
+    ``partisan.shortfall_penalty``."""
+    return shortfall_penalty(p)
 
 
 # (key, label, weight field, how to read the penalty off a PlanScore).

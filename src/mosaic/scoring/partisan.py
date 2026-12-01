@@ -10,6 +10,17 @@ Probabilistic metrics use district win probabilities derived from a Gaussian
 model. Majority and hinge probabilities integrate a Poisson-binomial seat-count
 distribution over 17 Gauss-Hermite swing nodes. Robust Efficiency Gap uses a
 closed-form expectation with its module-level statewide swing sigma.
+
+The quadrature can land a probability a rounding error outside [0, 1]: the 17
+weights do not sum to exactly sqrt(2*pi) in floating point, so an outcome that
+is certain at every swing node integrates to 1.0000000000000002. ``(1 - p) **
+1.5`` of that is a complex number, and a complex total cannot be compared with
+a real one -- which is how a 150-district run whose hinge target was certain
+killed its search thread. So every probability is clamped to [0, 1] where it
+is produced (``_clamp_prob``), and every shortfall base at zero before the
+fractional power (``shortfall_penalty``). Both are the identity on [0, 1], so a
+plan whose probability is in range -- including exactly 1 -- scores exactly as
+it did.
 """
 
 from __future__ import annotations
@@ -52,6 +63,32 @@ def _nb_inversion_terms(p_wins, threshold, dem_lost, rep_lost):
     dem = _nb_pb_ge_batched(p_wins, threshold)
     rep = _nb_pb_ge_batched(1.0 - p_wins, threshold)
     return dem_lost * dem + rep_lost * rep
+
+
+def _clamp_prob(p: float) -> float:
+    """A probability clamped to [0, 1].
+
+    Written out rather than as ``min(1.0, max(0.0, p))`` so that a NaN stays
+    NaN: Python's ``max(0.0, nan)`` is 0.0, which would report a broken
+    calculation as a certain one.
+    """
+    if p > 1.0:
+        return 1.0
+    if p < 0.0:
+        return 0.0
+    return p
+
+
+def shortfall_penalty(p: float) -> float:
+    """A probability charged as its shortfall: ``(1 - p) ** 1.5 * 100``.
+
+    The base is clamped at zero, so a ``p`` that rounding has carried just
+    past 1 costs nothing rather than a complex number. ``max(1.0 - p, 0.0)``,
+    in that order, for the same reason as ``_clamp_prob``: a NaN base stays
+    NaN rather than becoming a perfect score. On [0, 1] this is exactly the
+    expression it replaces.
+    """
+    return max(1.0 - p, 0.0) ** 1.5 * 100.0
 
 
 # Shared swing uncertainty (partisan-environment sigma).
@@ -366,7 +403,8 @@ def score_hinge_chance(
 
     _shares / _sigma_d: pre-computed values from score_plan to avoid redundant work.
     _p_wins: pre-built (M, n) win-prob matrix shared with score_majority_chance.
-    Returns the probability (float in [0, 1]).
+    Returns the probability, clamped to [0, 1]: the quadrature can carry a
+    certain outcome to 1.0000000000000002 (see the module docstring).
     """
     if _sigma_d is None:
         _sigma_d = k_to_sigma(win_prob_at_55)
@@ -376,7 +414,7 @@ def score_hinge_chance(
     if _p_wins is None:
         _p_wins = build_p_wins_matrix(_shares, _sigma_d, swing_sigma)
     p_per_node = _poisson_binomial_ge_batched(_p_wins, dem_threshold)  # (M,)
-    return float(np.dot(_GH_WEIGHTS, p_per_node)) / _GH_NORM
+    return _clamp_prob(float(np.dot(_GH_WEIGHTS, p_per_node)) / _GH_NORM)
 
 
 def score_majority_chance(
@@ -401,6 +439,8 @@ def score_majority_chance(
         p_rep_maj   -- P(Reps win strict majority; no ties)
         dem_penalty -- (1 - p_dem_maj)^1.5 * 100
         rep_penalty -- (1 - p_rep_maj)^1.5 * 100
+
+    Both probabilities are clamped to [0, 1]; see ``shortfall_penalty``.
     """
     if _sigma_d is None:
         _sigma_d = k_to_sigma(win_prob_at_55)
@@ -411,7 +451,7 @@ def score_majority_chance(
     if _p_wins is None:
         _p_wins = build_p_wins_matrix(_shares, _sigma_d, swing_sigma)
     p_per_node_dem = _poisson_binomial_ge_batched(_p_wins, majority)  # (M,)
-    p_dem = float(np.dot(_GH_WEIGHTS, p_per_node_dem)) / _GH_NORM
+    p_dem = _clamp_prob(float(np.dot(_GH_WEIGHTS, p_per_node_dem)) / _GH_NORM)
 
     if n_districts % 2 == 1:
         # Odd districts: no ties possible, so p_rep = 1 - p_dem
@@ -423,8 +463,11 @@ def score_majority_chance(
         p_per_node_tie = _poisson_binomial_ge_batched(_p_wins, tie_threshold)
         p_dem_ge_tie = float(np.dot(_GH_WEIGHTS, p_per_node_tie)) / _GH_NORM
         p_rep = 1.0 - p_dem_ge_tie
+    # p_dem_ge_tie can round past 1 the same way, which would leave p_rep a
+    # hair below zero on screen.
+    p_rep = _clamp_prob(p_rep)
 
-    return p_dem, p_rep, (1.0 - p_dem) ** 1.5 * 100.0, (1.0 - p_rep) ** 1.5 * 100.0
+    return p_dem, p_rep, shortfall_penalty(p_dem), shortfall_penalty(p_rep)
 
 
 # ── Seats-votes-curve metrics (Partisan Bias, Partisan Gini) ──

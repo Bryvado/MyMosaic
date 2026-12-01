@@ -42,6 +42,7 @@ from mosaic.scoring.partisan import (
     score_mean_median,
     score_partisan_bias,
     score_partisan_gini,
+    shortfall_penalty,
 )
 from mosaic.scoring.polsby_popper import score_polsby_popper
 from mosaic.scoring.population import score_pop_deviation
@@ -467,7 +468,7 @@ def score_plan(
                     _shares=_shares, _sigma_d=_sigma_d, _p_wins=_p_wins,
                 )
                 hinge_raw = p_hinge_d
-                hinge_pen = (1.0 - p_hinge_d) ** 1.5 * 100.0
+                hinge_pen = shortfall_penalty(p_hinge_d)
             else:
                 # R wants >= threshold: convert to D-perspective threshold
                 dem_thr = max(1, n_districts - config.hinge_threshold + 1)
@@ -479,7 +480,7 @@ def score_plan(
                     _shares=_shares, _sigma_d=_sigma_d, _p_wins=_p_wins,
                 )
                 hinge_raw = 1.0 - p_hinge_d   # P(R wins >= threshold)
-                hinge_pen = (1.0 - hinge_raw) ** 1.5 * 100.0
+                hinge_pen = shortfall_penalty(hinge_raw)
             total += config.weight_hinge * hinge_pen
 
     # Demographic metrics — only run when demographic data is present (independent of
