@@ -430,7 +430,10 @@ class EnsembleViewsMixin:
                                  no_scroll_with_mouse=True, show=False)
             with dpg.theme() as self._workflow_backdrop_theme:
                 with dpg.theme_component(dpg.mvChildWindow):
-                    dpg.add_theme_color(dpg.mvThemeCol_ChildBg, MODAL_DIM)
+                    # Light rendering: no dimming layer (alpha 0 is not drawn).
+                    dpg.add_theme_color(
+                        dpg.mvThemeCol_ChildBg,
+                        (0, 0, 0, 0) if self._light_rendering else MODAL_DIM)
             dpg.bind_item_theme("workflow_backdrop", self._workflow_backdrop_theme)
         size = dpg.get_item_state("main_window").get("rect_size", (1, 1))
         dpg.configure_item("workflow_backdrop", show=focused,

@@ -643,6 +643,7 @@ class AlgorithmRunner:
             "annealing": dict(vars(annealing_config)),
             "scores": term_weights(base_config),
             **PF.environment(),
+            "gui_render": PF.GUI.render,
         }
 
     def run_algorithm(self):

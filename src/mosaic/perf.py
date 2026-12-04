@@ -120,13 +120,15 @@ class GuiCounters:
     is not worth a lock taken sixty times a second.
     """
 
-    __slots__ = ("frames", "frame_s", "map_redraws", "map_s")
+    __slots__ = ("frames", "frame_s", "map_redraws", "map_s", "render")
 
     def __init__(self) -> None:
         self.frames = 0
         self.frame_s = 0.0
         self.map_redraws = 0
         self.map_s = 0.0
+        # "normal" or "light", with the GL renderer; "" when no window set it.
+        self.render = ""
 
     def frame(self, seconds: float) -> None:
         self.frames += 1
