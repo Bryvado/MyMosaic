@@ -49,6 +49,7 @@ from mosaic.scoring.population import score_pop_deviation
 from mosaic.scoring.precompute import PPData, build_county_district_matrix
 from mosaic.scoring.reock import ReockData, score_reock
 from mosaic.scoring.representation import representation_from_opportunity
+from mosaic.scoring.trend import TrendData, project
 
 
 @dataclass
@@ -95,6 +96,12 @@ class ScoreConfig:
     weight_hinge: float = 0.0
     hinge_threshold: int = 1      # seat count for the selected party
     hinge_dem: bool = True        # True = D wants >= threshold; False = R
+    # Trend projection (mosaic.scoring.trend). Only acts with two elections
+    # loaded; with one, these are inert and scoring is the single-election path.
+    trend_enabled: bool = True
+    trend_target_year: Optional[int] = None       # None = newer election + 2
+    trend_half_life: Optional[float] = 4.0        # years; 0 = no trend, None = no fade
+    trend_statewide_share: Optional[float] = None  # None = mean of the two elections
     # Demographic metrics (require one consistent demographic universe;
     # independent of election data)
     weight_representation: float = 0.0
@@ -188,6 +195,7 @@ def score_plan(
     minority_cohesion_data=None,
     community_congruence_data=None,
     opportunity_coords: Optional[np.ndarray] = None,
+    trend: Optional[TrendData] = None,
     _compactness_scores: tuple[float, float] | None = None,
     _opportunity_prep=None,
 ) -> PlanScore:
@@ -200,6 +208,12 @@ def score_plan(
     real_edge_mask, when given, is a boolean array over ctx.edge_u/edge_v that
     is False for virtual bridge edges; the cut-edge count then excludes them so
     island bridges stay invisible to scoring. Without it, all cut edges count.
+
+    trend, when given, switches every partisan score to the projected district
+    share (mosaic.scoring.trend): dem_votes/gop_votes are then the newer
+    election, whose district totals remain the turnout weights, and the older
+    election is tallied alongside it. Without it the partisan path is the
+    single-election one, untouched.
     """
     if real_edge_mask is not None and len(cut_edge_indices):
         cut_edges = int(real_edge_mask[cut_edge_indices].sum())
@@ -332,6 +346,10 @@ def score_plan(
         # by the map's partisan display): district shares/totals + the two sigmas.
         _shares, _total_d = district_dem_shares(
             assignment, dem_votes, gop_votes, n_districts)
+        if trend is not None:
+            _old_shares, _old_total = district_dem_shares(
+                assignment, trend.dem_old, trend.gop_old, n_districts)
+            _shares, _ = project(_shares, _total_d, _old_shares, _old_total, trend)
         _sigma_d = k_to_sigma(config.election_win_prob_at_55)
         _sigma_comb = float(np.sqrt(
             config.election_swing_sigma ** 2 + _sigma_d ** 2))

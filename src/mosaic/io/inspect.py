@@ -68,6 +68,9 @@ class ShapefileConfig:
     id_col: str
     county_col: Optional[str] = None
     elections: list[tuple[str, str]] = field(default_factory=list)  # [(dem_col, gop_col)]
+    # Year of each election, parallel to ``elections`` (None = not given).
+    # Required when two elections are loaded: the later year is the newer one.
+    election_years: list[Optional[int]] = field(default_factory=list)
     # Demographic columns the user confirmed: {group: col} for "total" plus any
     # subset of "black"/"latino"/"asian", optionally "white". None or missing
     # "total"/no scored race = the demographic scores are unavailable. "white" is

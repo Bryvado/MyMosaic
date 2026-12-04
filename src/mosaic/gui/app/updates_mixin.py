@@ -257,9 +257,15 @@ class UpdatesMixin:
 
         # Vote shares
         dem_pct = rep_pct = None
+        trend_table = None
         if (self.runner.election_arrays
                 and len(self.runner.election_arrays[0][0]) == len(assignment)):
-            dem, gop = self.runner.election_arrays[0]
+            # One election, or the newer of two.
+            dem, gop = self.runner.primary_election()
+            _trend = self._trend_now()
+            if _trend is not None:
+                from mosaic.scoring.trend import district_trend
+                trend_table = district_trend(assignment, n_dist, _trend)
             dem_d = np.bincount(assignment, weights=dem.astype(np.float64),
                                 minlength=n_dist)
             gop_d = np.bincount(assignment, weights=gop.astype(np.float64),
@@ -297,9 +303,21 @@ class UpdatesMixin:
             dpg.delete_item("district_info_table", children_only=True, slot=1)
             for r in range(n_dist):
                 with dpg.table_row(parent="district_info_table"):
-                    for _, _, key in self._DIST_COLS:
+                    for _, _, key in self._DIST_COLS + self._DIST_TREND_COLS:
                         dpg.add_text("", tag=f"di_r{r}_{key}")
             self._dist_table_built_rows = n_dist
+
+        # The four trend columns appear with a second election, and the
+        # window widens to hold them.
+        if (trend_table is not None) != self._dist_trend_shown:
+            self._dist_trend_shown = trend_table is not None
+            for column in self._dist_trend_columns:
+                dpg.configure_item(column, show=self._dist_trend_shown)
+            dpg.configure_item(
+                "panel_district_info",
+                width=sum(w for _, w, _ in self._DIST_COLS) + 32
+                + (sum(w for _, w, _ in self._DIST_TREND_COLS)
+                   if self._dist_trend_shown else 0))
 
         for r in range(n_dist):
             d = ordered_ds[r] if r < len(ordered_ds) else r
@@ -322,6 +340,12 @@ class UpdatesMixin:
                 dpg.set_value(f"di_r{r}_demp", "—")
                 dpg.set_value(f"di_r{r}_repp", "—")
                 dpg.set_value(f"di_r{r}_margin", "—")
+            if trend_table is not None:
+                for _, _, key in self._DIST_TREND_COLS:
+                    v = float(trend_table[key][d]) * 100.0
+                    dpg.set_value(
+                        f"di_r{r}_{key}",
+                        f"{v:+.2f}" if key == "trend_per_year" else f"{v:.1f}%")
 
         self._dist_info_last_iter = current_iter
 
@@ -409,10 +433,10 @@ class UpdatesMixin:
             self._map_loaded_gdf_id = loaded_gdf_id
             gdf_ref = self.runner.gdf
             county_array_ref = self.runner.county_array
-            dem_ref = (self.runner.election_arrays[0][0]
-                       if self.runner.election_arrays else None)
-            gop_ref = (self.runner.election_arrays[0][1]
-                       if self.runner.election_arrays else None)
+            # The one election, or with two the one the selector names.
+            self._sync_trend_widgets()
+            dem_ref, gop_ref, self.map_view.partisan_trend = (
+                self._map_partisan_source())
             pp_data_ref  = self.runner.pp_data
             reock_data_ref = self.runner.reock_data
             pop_ref      = self.runner.populations
@@ -1134,14 +1158,11 @@ class UpdatesMixin:
                 _pa = (self.state.current_assignment.copy()
                        if self.state.current_assignment is not None else None)
                 _pnd = self.state.num_districts
-            if (_pa is not None and self.runner is not None
-                    and self.runner.election_arrays
-                    and len(self.runner.election_arrays[0][0]) == len(_pa)):
-                _dem, _gop = self.runner.election_arrays[0]
-                _dem_d = np.bincount(_pa, weights=_dem.astype(np.float64), minlength=_pnd)
-                _gop_d = np.bincount(_pa, weights=_gop.astype(np.float64), minlength=_pnd)
-                _tot_d = _dem_d + _gop_d
-                _shares = np.where(_tot_d > 0, _dem_d / _tot_d, 0.5)
+            # Follows the map's Older / Newer / Projected selector: this is the
+            # chart twin of the Results - District fill.
+            _shares = (self._view_shares(self._trend_view_map, _pa, _pnd)
+                       if _pa is not None else None)
+            if _shares is not None:
                 sorted_shares = np.sort(_shares)
                 ranks = np.arange(1, len(sorted_shares) + 1, dtype=float)
                 bucket_idx = np.searchsorted(_PARTISAN_BREAKS, sorted_shares, side="right") - 1
@@ -1169,14 +1190,9 @@ class UpdatesMixin:
                 _wa = (self.state.current_assignment.copy()
                        if self.state.current_assignment is not None else None)
                 _wnd = self.state.num_districts
-            if (_wa is not None and self.runner is not None
-                    and self.runner.election_arrays
-                    and len(self.runner.election_arrays[0][0]) == len(_wa)):
-                _dem, _gop = self.runner.election_arrays[0]
-                _dem_d = np.bincount(_wa, weights=_dem.astype(np.float64), minlength=_wnd)
-                _gop_d = np.bincount(_wa, weights=_gop.astype(np.float64), minlength=_wnd)
-                _tot_d = _dem_d + _gop_d
-                _shares = np.where(_tot_d > 0, _dem_d / _tot_d, 0.5)
+            _shares = (self._view_shares(self._trend_view_win, _wa, _wnd)
+                       if _wa is not None else None)
+            if _shares is not None:
                 _sigma_d    = k_to_sigma(dpg.get_value(self._win_prob))
                 _sigma_comb = math.sqrt(dpg.get_value(self._swing_sigma) ** 2 + _sigma_d ** 2)
                 _p_win = p_win_gaussian(_shares, _sigma_comb)
@@ -1435,6 +1451,7 @@ class UpdatesMixin:
         has_place = self._has_place_column()
         has_elections = bool(self.runner.election_arrays)
         self._has_elections = has_elections
+        self._sync_trend_widgets()
         has_race = self.runner.vap_data is not None
         self._has_race = has_race
         _applic = self.state.race_score_applicable

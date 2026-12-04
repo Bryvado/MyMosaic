@@ -843,9 +843,17 @@ class SetupMixin:
                                      init_width_or_weight=1.0)
                 dpg.add_table_column(width_fixed=True)
                 with dpg.table_row():
-                    self._splits_view = dpg.add_checkbox(
-                        label="Splits", default_value=False, enabled=False,
-                        callback=self._on_splits_view_toggle)
+                    with dpg.group(horizontal=True):
+                        self._splits_view = dpg.add_checkbox(
+                            label="Splits", default_value=False, enabled=False,
+                            callback=self._on_splits_view_toggle)
+                        # Second row, where there is room: hidden unless two
+                        # elections are loaded.
+                        self._build_trend_selector(
+                            "_trend_map_combo", self._on_trend_map_view,
+                            "Which vote share the Results fills show: the "
+                            "older election, the newer one, or the trend "
+                            "projection.")
                     with dpg.group(horizontal=True, tag="map_save_controls"):
                         self._cam_btn = dpg.add_image_button(
                             "camera_icon_texture", callback=self._on_save_map,

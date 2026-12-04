@@ -134,6 +134,9 @@ class PanelsMixin:
             pos=[_LEFT_W + 120, 110],
             on_close=lambda: dpg.set_value(self._panel_win_chance_item, False),
         ):
+            self._build_trend_selector(
+                "_trend_win_combo", self._on_trend_win_view,
+                "Which vote share the win chances are computed from.")
             with dpg.plot(height=-1, width=-1, tag="win_chance_plot", no_menus=True):
                 dpg.add_plot_axis(
                     dpg.mvXAxis, tag="win_chance_x",
@@ -734,6 +737,15 @@ class PanelsMixin:
         ("Margin",      75,  "margin"),
     ]
 
+    # Shown only with two elections loaded (two-party D shares, and the
+    # change in lean per year in points).
+    _DIST_TREND_COLS = [
+        ("Older D%",    75,  "share_older"),
+        ("Newer D%",    75,  "share_newer"),
+        ("Proj D%",     75,  "share_projected"),
+        ("Trend/yr",    75,  "trend_per_year"),
+    ]
+
     def _build_district_info_panel(self):
         # Tracks how many rows the table currently has, so we only rebuild
         # rows when the district count changes (not every frame).
@@ -783,6 +795,12 @@ class PanelsMixin:
                         no_resize=True,
                         no_reorder=True,
                     )
+                self._dist_trend_columns = [
+                    dpg.add_table_column(
+                        label=label, width_fixed=True, init_width_or_weight=w,
+                        no_resize=True, no_reorder=True, show=False)
+                    for label, w, _ in self._DIST_TREND_COLS]
+                self._dist_trend_shown = False
             self.theme.track(
                 dpg.add_text(
                     "Load a shapefile to populate this table.",

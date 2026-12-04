@@ -19,6 +19,7 @@ def save_assignments(
     output_path: str | Path,
     precinct_ids: list | None = None,
     id_col_name: str = "precinct_id",
+    trend=None,
 ) -> None:
     """Save district assignments to CSV.
 
@@ -27,6 +28,9 @@ def save_assignments(
         output_path: Path for output CSV
         precinct_ids: Optional list of precinct identifiers.  If None, uses 0-based indices.
         id_col_name: Column header to use for the ID column in the output CSV.
+        trend: Optional TrendData (two elections loaded). Adds share_older,
+            share_newer, share_projected and trend_per_year: each precinct's
+            row carries the values of the district it is assigned to.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -41,9 +45,24 @@ def save_assignments(
         id_col_name: precinct_ids,
         "district": assignments + 1,
     })
+    if trend is not None:
+        for column, values in _trend_columns(np.asarray(assignments), trend).items():
+            df[column] = np.asarray(values)[np.asarray(assignments)]
 
     df.to_csv(output_path, index=False)
     log.info(f"Exported {n} assignments to {output_path}")
+
+
+TREND_COLUMNS = ("share_older", "share_newer", "share_projected", "trend_per_year")
+
+
+def _trend_columns(assignment: np.ndarray, trend) -> dict[str, list[float]]:
+    """Per-district trend columns (two-party D shares as fractions; the trend
+    is the change in lean, in share points per year)."""
+    from mosaic.scoring.trend import district_trend
+    table = district_trend(assignment, int(assignment.max()) + 1, trend)
+    return {column: [round(float(v), 6) for v in table[column]]
+            for column in TREND_COLUMNS}
 
 
 # Band limits for per-district Holistic Compactness normalization
@@ -70,6 +89,7 @@ def save_metrics(
     opportunity_steepness: float = 0.05,
     opportunity_solid: float = 0.55,
     opportunity_targets: dict | None = None,
+    trend=None,
 ) -> None:
     """Save per-district metrics to CSV.
 
@@ -80,6 +100,9 @@ def save_metrics(
       With county_ids:  counties_touched, counties_whole
       With elections:   dem_votes, rep_votes, total_votes, dem_pct, rep_pct,
                         dem_margin, win_prob
+      With trend:       share_older, share_newer, share_projected,
+                        trend_per_year (two elections; dem_votes/gop_votes are
+                        then the newer election's)
       With reock_data:  reock
       With pp+reock:    holistic_compactness
       With vap_data:    demographic_total, and per group in race_groups,
@@ -204,6 +227,9 @@ def save_metrics(
             ]
         except Exception as exc:
             raise ValueError(f"Win-probability calculation failed: {exc}") from exc
+
+        if trend is not None:
+            partisan_rows.update(_trend_columns(assignment, trend))
 
     # ── Reock ─────────────────────────────────────────────────────────────────
     reock_per_dist: np.ndarray | None = None

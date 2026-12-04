@@ -74,6 +74,7 @@ class ExportMixin:
                 output_path,
                 precinct_ids=precinct_ids,
                 id_col_name=id_col_name,
+                trend=self._trend_now(),
             )
         except Exception as exc:
             self.state.update(status_message=f"Export failed: {exc}")
@@ -106,8 +107,7 @@ class ExportMixin:
         n_dist = self.state.num_districts
         ideal_pop = (float(self.runner.populations.sum()) / n_dist
                      if n_dist > 0 else 1.0)
-        dem = self.runner.election_arrays[0][0] if self.runner.election_arrays else None
-        gop = self.runner.election_arrays[0][1] if self.runner.election_arrays else None
+        dem, gop = self.runner.primary_election()
         cfg = self.state.score_config
 
         try:
@@ -129,6 +129,7 @@ class ExportMixin:
                 opportunity_steepness=cfg.opportunity_steepness,
                 opportunity_solid=cfg.opportunity_solid,
                 opportunity_targets=config_targets(cfg),
+                trend=self._trend_now(),
             )
         except Exception as exc:
             self.state.update(status_message=f"Metrics export failed: {exc}")
@@ -255,10 +256,9 @@ class ExportMixin:
         offscreen.style = src.style
         offscreen.line_colors = _export_line_colors()
 
-        dem = (self.runner.election_arrays[0][0]
-               if self.runner.election_arrays else None)
-        gop = (self.runner.election_arrays[0][1]
-               if self.runner.election_arrays else None)
+        # The export shows what the screen shows: the same election, or the
+        # same projection, as the Older / Newer / Projected selector.
+        dem, gop, offscreen.partisan_trend = self._map_partisan_source()
         offscreen.load(
             self.runner.gdf,
             county_array=self.runner.county_array,

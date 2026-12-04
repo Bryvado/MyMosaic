@@ -610,6 +610,7 @@ class PopupsMixin:
                 self._swing_sigma,
                 "Controls how much the modeled statewide election environment varies.",
             )
+            self._build_trend_group()
             dpg.add_spacer(height=8)
 
             dpg.add_text("Efficiency Gap mode:")

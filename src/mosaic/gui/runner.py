@@ -41,6 +41,7 @@ from mosaic.recom.annealing import (
 from mosaic.recom.flip import flip_rate_curve, flip_step_ig
 from mosaic.recom.recombination import GraphContext, recom_step_ig, recom_step_ig_n3
 from mosaic.scoring import score_plan
+from mosaic.scoring import trend as TR
 from mosaic.scoring.alignment import AlignmentData, alignment_ceiling_for_config
 from mosaic.scoring.cache import (
     get_pp_cache_path,
@@ -173,6 +174,8 @@ class AlgorithmRunner:
         self.opportunity_coords = None
         self.alignment_data: Optional[AlignmentData] = None
         self.election_arrays: list[tuple[np.ndarray, np.ndarray]] = []
+        # Year of each election, parallel to election_arrays (None = unknown).
+        self.election_years: list[Optional[int]] = []
         self.vap_data: Optional[dict] = None
         self.minority_cohesion_data: Optional[MinorityCohesionData] = None
         self.community_congruence_data: Optional[CommunityCongruenceData] = None
@@ -291,7 +294,9 @@ class AlgorithmRunner:
 
             # Election arrays
             self.election_arrays = []
-            for dem_col, gop_col in config.elections:
+            self.election_years = []
+            _years = list(getattr(config, "election_years", None) or [])
+            for _ei, (dem_col, gop_col) in enumerate(config.elections):
                 if dem_col in gdf.columns and gop_col in gdf.columns:
                     dem_s = gdf[dem_col]
                     gop_s = gdf[gop_col]
@@ -306,8 +311,16 @@ class AlgorithmRunner:
                     dem = dem_s.values.astype(np.int64)
                     gop = gop_s.values.astype(np.int64)
                     self.election_arrays.append((dem, gop))
-                    log.info(f"Election: {dem_col}/{gop_col} - "
+                    _year = _years[_ei] if _ei < len(_years) else None
+                    self.election_years.append(
+                        int(_year) if _year is not None else None)
+                    log.info(f"Election: {dem_col}/{gop_col}"
+                             f"{f' ({_year})' if _year is not None else ''} - "
                              f"D:{dem.sum():,}  R:{gop.sum():,}")
+            if len(self.election_arrays) == 2 and self.election_roles() is None:
+                log.warning("Two elections loaded without two different "
+                            "years: trend projection is unavailable and the "
+                            "first election is used.")
 
             # Demographic-universe arrays for the demographic scores, built from the user's
             # confirmed selection (config.demographics = {group: col}). Needs
@@ -473,6 +486,37 @@ class AlgorithmRunner:
 
     # ── Algorithm ─────────────────────────────────────────────────────────────
 
+    def election_roles(self) -> Optional[tuple[int, int]]:
+        """(older, newer) indices into election_arrays when two elections
+        with different years are loaded; None otherwise."""
+        if len(self.election_arrays) != 2:
+            return None
+        return TR.election_order(self.election_years)
+
+    def primary_election(self):
+        """The (dem, gop) votes a single-election reader should use: the
+        newer of two, else the first, else (None, None)."""
+        if not self.election_arrays:
+            return None, None
+        roles = self.election_roles()
+        return self.election_arrays[roles[1] if roles else 0]
+
+    def election_named(self, which: str):
+        """(dem, gop) for "older" or "newer"; the primary election when
+        there is no such distinction."""
+        roles = self.election_roles()
+        if roles is None:
+            return self.primary_election()
+        return self.election_arrays[roles[0] if which == "older" else roles[1]]
+
+    def trend_data(self, score_config=None):
+        """Projection constants for these Trend settings, or None without
+        two dated elections. Ignores ``trend_enabled``; score_kwargs applies it."""
+        if self.election_roles() is None:
+            return None
+        cfg = score_config if score_config is not None else self.state.score_config
+        return TR.trend_from_config(cfg, self.election_arrays, self.election_years)
+
     def score_kwargs(self, num_districts: int, tolerance: float, score_config=None) -> dict:
         """Prepare score_plan inputs for this map and district count.
 
@@ -480,6 +524,9 @@ class AlgorithmRunner:
         precomputation. County constants are computed for the supplied tolerance.
         """
         ideal_pop = self.populations.sum() / num_districts
+        _cfg = score_config if score_config is not None else self.state.score_config
+        # One election, or the newer of two (its tallies are the turnout weights).
+        _dem, _gop = self.primary_election()
         # County constants once per run; scoring uses the fixed map-wide
         # tolerance (not the ratchet's), so they hold for the whole run.
         county_data = (
@@ -499,15 +546,14 @@ class AlgorithmRunner:
             reock_data=self.reock_data,
             alignment_data=self.alignment_data,
             alignment_ceiling=alignment_ceiling_for_config(
-                self.alignment_data,
-                score_config if score_config is not None else self.state.score_config,
-                self.populations, num_districts, tolerance,
-                self.election_arrays[0][0] if self.election_arrays else None,
-                self.election_arrays[0][1] if self.election_arrays else None,
+                self.alignment_data, _cfg,
+                self.populations, num_districts, tolerance, _dem, _gop,
             ),
             n_districts=num_districts,
-            dem_votes=self.election_arrays[0][0] if self.election_arrays else None,
-            gop_votes=self.election_arrays[0][1] if self.election_arrays else None,
+            dem_votes=_dem,
+            gop_votes=_gop,
+            trend=(self.trend_data(_cfg)
+                   if getattr(_cfg, "trend_enabled", True) else None),
             real_edge_mask=self.graph_ctx.real_edge_mask,
             vap_data=self.vap_data,
             minority_cohesion_data=self.minority_cohesion_data,

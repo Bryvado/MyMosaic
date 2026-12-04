@@ -82,6 +82,15 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
     "community_congruence": {"enabled": (False, None), "weight": (10, None)},
     "partisan": {"win_prob_at_55": (0.9, None), "swing_sigma": (0.03, None),
                  "quadratic_penalty": (False, None)},
+    # Two-election trend projection (mosaic.scoring.trend). Settings only: the
+    # election columns and their years belong to the map and stay out, like
+    # every other column. target_year 0 and statewide_share 0 mean "this map's
+    # default" (newer election + 2; mean of the two statewide shares), so a
+    # preset saved on a one-election map carries no year of its own.
+    # fade = false is the straight-line projection (no half-life).
+    "trend": {"enabled": (True, None), "target_year": (0, None),
+              "half_life": (4.0, None), "fade": (True, None),
+              "statewide_share": (0.0, None)},
     "opportunity": {"midpoint": (0.44, None), "steepness": (0.05, None),
                     "solid": (0.55, None), "smart_targets": (True, None)},
     # Re-anchored weights (mosaic.reanchor). A schedule, not a score, and
@@ -110,6 +119,9 @@ NUMERIC_BOUNDS = {
     ("partisan_bias", "bound"): (0.05, 0.50),
     ("partisan", "win_prob_at_55"): (0.51, 0.999),
     ("partisan", "swing_sigma"): (0.005, 0.10),
+    ("trend", "target_year"): (0, 9999),
+    ("trend", "half_life"): (0.0, math.inf),
+    ("trend", "statewide_share"): (0.0, 1.0),
     ("opportunity", "midpoint"): (0.30, 0.65),
     ("opportunity", "steepness"): (0.01, 0.15),
     ("opportunity", "solid"): (0.45, 0.65),
@@ -292,6 +304,10 @@ def to_score_config(preset: dict[str, dict[str, Any]], **overrides: Any) -> Scor
         weight_majority_chance_rep=maj if p["majority_chance"]["party"] == "rep" else 0.0,
         election_win_prob_at_55=p["partisan"]["win_prob_at_55"],
         election_swing_sigma=p["partisan"]["swing_sigma"],
+        trend_enabled=p["trend"]["enabled"],
+        trend_target_year=p["trend"]["target_year"] or None,
+        trend_half_life=(p["trend"]["half_life"] if p["trend"]["fade"] else None),
+        trend_statewide_share=p["trend"]["statewide_share"] or None,
         weight_representation=w("representation"),
         representation_unclipped=p["representation"]["unclipped"],
         opportunity_midpoint=p["opportunity"]["midpoint"],

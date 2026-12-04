@@ -598,12 +598,22 @@ class VisualsMixin:
                 dpg.set_value(self._likely_note, "")
             return
         win, swing = dpg.get_value(self._win_prob), dpg.get_value(self._swing_sigma)
-        sig = (hash(a.tobytes()), n, win, swing, id(arrays[0][0]))
+        # With two elections this follows the scores: the projection when they
+        # use it, the newer election when they do not.
+        trend = self._trend_now() if self._trend_scored() else None
+        dem, gop = self.runner.primary_election()
+        sig = (hash(a.tobytes()), n, win, swing, id(dem),
+               None if trend is None else
+               (trend.target_year, trend.half_life, trend.v_target))
         if sig == self._likely_sig:
             return
         self._likely_sig = sig
-        dem, gop = arrays[0]
-        dist = LS.seat_distribution(LS.district_shares(a, dem, gop, n), win, swing)
+        if trend is None:
+            shares = LS.district_shares(a, dem, gop, n)
+        else:
+            from mosaic.scoring.trend import district_trend
+            shares = district_trend(a, n, trend)["share_projected"]
+        dist = LS.seat_distribution(shares, win, swing)
         seats = np.arange(n + 1)
         groups = (seats * 2 < n, seats * 2 == n, seats * 2 > n)
         for series, mask in zip(self._likely_series, groups, strict=True):

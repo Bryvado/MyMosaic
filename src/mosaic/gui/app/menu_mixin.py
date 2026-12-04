@@ -134,26 +134,44 @@ class MenuMixin:
     def _shapefile_config_json(config: "ShapefileConfig") -> dict:
         """A column selection as JSON. One serialiser, used by the recent-files
         list and by the configuration history."""
-        return {
+        out = {
             "pop_col":    config.pop_col,
             "id_col":     config.id_col,
             "county_col": config.county_col,
             "elections":  [list(e) for e in (config.elections or ())],
             "demographics": config.demographics,
         }
+        # Only written when a year was given, so a one-election map's entry
+        # (and its history) reads exactly as it did before years existed.
+        years = list(getattr(config, "election_years", None) or ())
+        if any(y is not None for y in years):
+            out["election_years"] = [int(y) if y is not None else None
+                                     for y in years]
+        return out
 
     @staticmethod
     def _shapefile_config_from_json(data: dict) -> "ShapefileConfig":
         """The inverse. Election pairs come back as the tuples
         ShapefileConfig expects, and a short or malformed pair is dropped."""
         data = data if isinstance(data, dict) else {}
-        elections = [tuple(e) for e in (data.get("elections") or ())
-                     if isinstance(e, (list, tuple)) and len(e) == 2]
+        raw_years = data.get("election_years")
+        raw_years = list(raw_years) if isinstance(raw_years, (list, tuple)) else []
+        elections, years = [], []
+        for n, e in enumerate(data.get("elections") or ()):
+            if not (isinstance(e, (list, tuple)) and len(e) == 2):
+                continue
+            year = raw_years[n] if n < len(raw_years) else None
+            elections.append(tuple(e))
+            years.append(int(year) if isinstance(year, (int, float))
+                         and not isinstance(year, bool) else None)
+        if not any(y is not None for y in years):
+            years = []
         return ShapefileConfig(
             pop_col=data.get("pop_col", ""),
             id_col=data.get("id_col", ""),
             county_col=data.get("county_col"),
             elections=elections,
+            election_years=years,
             demographics=data.get("demographics") or None,
         )
 
@@ -339,6 +357,9 @@ class MenuMixin:
         ("partisan", "win_prob_at_55", "_win_prob"),
         ("partisan", "swing_sigma", "_swing_sigma"),
         ("partisan", "quadratic_penalty", "_partisan_quadratic_penalty"),
+        ("trend", "enabled", "_trend_enabled"),
+        ("trend", "target_year", "_trend_target_year"),
+        ("trend", "statewide_share", "_trend_statewide"),
         ("opportunity", "midpoint", "_opportunity_midpoint"),
         ("opportunity", "steepness", "_opportunity_steepness"),
         ("opportunity", "solid", "_opportunity_solid"),
@@ -395,6 +416,7 @@ class MenuMixin:
         p["pop_deviation"]["safe_harbor"] = dpg.get_value(self._pop_dev_harbor) / 100.0
         modes = {v: k for k, v in self._REANCHOR_LABELS.items()}
         p["reanchor"]["mode"] = modes[dpg.get_value(self._reanchor_mode)]
+        p["trend"].update(self._trend_preset_values())
         return p
 
     @staticmethod
@@ -409,8 +431,12 @@ class MenuMixin:
         """Apply preset values to the widgets; return (missing data, other notes)."""
         from mosaic.presets import validate_preset
         p = validate_preset(p)
+        # The map's own Trend defaults first, so they cannot land on top of
+        # the preset's values afterwards.
+        self._sync_trend_widgets()
         for sec, key, attr in self._PRESET_VALUES:
             self._preset_set(getattr(self, attr), p[sec][key])
+        self._apply_trend_preset(p["trend"])
         label = {"fair": "Fair", "favor_dem": "D", "favor_rep": "R"}
         for sec, attr in self._PRESET_DIR_ATTRS:
             dpg.set_value(getattr(self, attr), label[p[sec]["mode"]])
