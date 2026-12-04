@@ -10,8 +10,10 @@ best plan is still judged on the weights the person set.
 
 from __future__ import annotations
 
+import csv
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -547,3 +549,135 @@ def test_the_mode_reaches_the_run_from_the_widgets(app):
     finally:
         app._apply_preset(default_preset())
         assert not dpg.is_item_shown("reanchor_controls")
+
+
+# ── A reweight that changes which scores are on ──────────────────────────────
+
+GEOGRAPHY = {
+    "Polsby-Popper": ("weight_polsby_popper",),
+    "Reock": ("weight_reock",),
+    "Compactness": ("weight_holistic_compactness",),
+    "Cut Edges": ("weight_cut_edges",),
+    "County Congruence": ("weight_holistic_splitting",),
+    "Classic Splitting": ("weight_county_excess", "weight_county_unified"),
+}
+ALL_GEOGRAPHY = dict(
+    weight_polsby_popper=25.0, weight_reock=25.0,
+    weight_holistic_compactness=50.0, weight_cut_edges=1.0,
+    weight_holistic_splitting=25.0, weight_county_excess=5.0,
+    weight_county_unified=5.0)
+
+
+def _reweight_at(state, iteration, config):
+    """Hand the running chain ``config`` at a fixed iteration, the way the
+    interface does when a score is switched mid-run, but repeatably."""
+    take = state.take_control
+    sent = []
+
+    def control():
+        stop, pause, pending = take()
+        if not sent and state.current_iteration >= iteration:
+            sent.append(True)
+            pending = config
+        return stop, pause, pending
+    state.take_control = control
+    return lambda: state.__dict__.pop("take_control", None)
+
+
+def _spy_on_reanchor(monkeypatch):
+    import mosaic.gui.runner as R
+    real = R.RA.reanchor
+    seen = []
+
+    def spy(*args, **kwargs):
+        result = real(*args, **kwargs)
+        if result is not None:
+            seen.append(result)
+        return result
+    monkeypatch.setattr(R.RA, "reanchor", spy)
+    return seen
+
+
+@pytest.mark.parametrize("mode", ["level", "influence"])
+@pytest.mark.parametrize("name", list(GEOGRAPHY))
+def test_reanchoring_survives_each_geography_score_being_switched_off(
+        runner, tmp_path, monkeypatch, name, mode):
+    """Switching a score off mid-run (or folding Polsby-Popper and Reock into
+    Compactness, which is the same thing to the chain) used to leave it in
+    the run's term list, and the next re-anchor then asked for a weight the
+    new configuration no longer had: KeyError: 'polsby_popper'."""
+    from mosaic.scoring.terms import TERM_WEIGHT_FIELD, term_weights
+
+    monkeypatch.setenv("MOSAIC_DATA_DIR", str(tmp_path))
+    seen = _spy_on_reanchor(monkeypatch)
+    without = replace(ScoreConfig(**ALL_GEOGRAPHY),
+                      **dict.fromkeys(GEOGRAPHY[name], 0.0))
+    state = _arm(runner, ScoreConfig(**ALL_GEOGRAPHY), mode=mode,
+                 iterations=3000, annealing=True)
+    undo = _reweight_at(state, 300, without)
+    try:
+        runner.run_algorithm()
+    finally:
+        undo()
+    assert state.status is AlgorithmStatus.COMPLETED, state.error_message
+    assert state.reweight_count == 1
+    assert seen, "the run never re-anchored"
+    live = set(term_weights(without))
+    gone = {key for key, field in TERM_WEIGHT_FIELD.items()
+            if field in GEOGRAPHY[name]}
+    assert gone and not gone & live
+    # Every re-anchor after the switch names exactly the scores still on.
+    assert set(seen[-1].weights) == live
+    # And the epoch log followed: the newest report covers those scores only.
+    assert set(state.collinearity.weights) == live
+    logs = sorted((tmp_path / "output" / "run_logs").glob("*_collinearity*.csv"))
+    assert len(logs) == 2               # one per term list, each a rectangle
+    for path, keys in zip(logs, (set(term_weights(ScoreConfig(**ALL_GEOGRAPHY))),
+                                 live), strict=True):
+        with path.open(newline="", encoding="utf-8") as f:
+            header = next(csv.reader(f))
+        assert {c[:-len("_weight")] for c in header
+                if c.endswith("_weight")} == keys
+
+
+def test_a_score_switched_on_mid_run_is_steered_and_charged(
+        runner, tmp_path, monkeypatch):
+    """The other direction failed quietly: the new score was missing from the
+    term list, so a re-anchor rebuilt the plan's steering total without it."""
+    import mosaic.gui.runner as R
+    from mosaic.scoring.terms import term_weights
+
+    monkeypatch.setenv("MOSAIC_DATA_DIR", str(tmp_path))
+    seen = _spy_on_reanchor(monkeypatch)
+    totals = []
+    real_replace = R.replace
+
+    def spy_replace(obj, **changes):
+        out = real_replace(obj, **changes)
+        if set(changes) == {"total"}:
+            # What the plan costs under the weights just chosen: every score
+            # that is on, at its new weight. (A penalty does not depend on
+            # the weight, so reading them under `more` is exact.)
+            owed = sum(seen[-1].weights[term.key] * term.penalty
+                       for term in plan_terms(obj, more))
+            totals.append((out.total, owed))
+        return out
+    monkeypatch.setattr(R, "replace", spy_replace)
+
+    start = ScoreConfig(weight_holistic_compactness=50.0,
+                        weight_pop_deviation=1.0)
+    more = replace(start, weight_holistic_splitting=25.0,
+                   weight_polsby_popper=25.0)
+    state = _arm(runner, start, mode="level", iterations=3000, annealing=True)
+    undo = _reweight_at(state, 300, more)
+    try:
+        runner.run_algorithm()
+    finally:
+        undo()
+    assert state.status is AlgorithmStatus.COMPLETED, state.error_message
+    assert set(seen[-1].weights) == set(term_weights(more))
+    # The steering total a re-anchor writes covers every score that is on.
+    # Without the two new ones in the term list it left them out.
+    assert totals
+    for written, owed in totals:
+        assert written == pytest.approx(owed, rel=1e-9)

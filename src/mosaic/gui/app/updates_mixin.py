@@ -726,15 +726,21 @@ class UpdatesMixin:
         # One lock acquisition, copying only the points recorded since the last
         # frame. If the history rewrote itself (thinned, or reverted to best),
         # the delta is the whole, bounded series and the buffer starts over.
+        # Every block below is guarded (see RenderMixin._guard): a chart that
+        # fails is logged once and skipped, and neither the other charts nor
+        # the run stop for it.
         buffers = [(getattr(self, attr), key, fn) for attr, key, fn in _FEEDS]
-        with self.state._lock:
-            hist = self.state.history
-            deltas = [hist.delta(key, buf.gen, buf.pos)
-                      for buf, key, _fn in buffers]
-            # Iterations where the run's scoring changed, for the marker lines.
-            marks = hist.marks()
-        for (buf, key, fn), update in zip(buffers, deltas, strict=True):
-            buf.feed(update, fn=fn, drop_nan=key == H.ACCEPTANCE)
+        marks = ()
+        with self._guard("history_feed"):
+            with self.state._lock:
+                hist = self.state.history
+                deltas = [hist.delta(key, buf.gen, buf.pos)
+                          for buf, key, _fn in buffers]
+                # Iterations where the run's scoring changed, for the marker
+                # lines.
+                marks = hist.marks()
+            for (buf, key, fn), update in zip(buffers, deltas, strict=True):
+                buf.feed(update, fn=fn, drop_nan=key == H.ACCEPTANCE)
 
         limit = dpg.get_value(self._limit_plots) if self._limit_plots else False
 
@@ -797,7 +803,10 @@ class UpdatesMixin:
             for buf, series in zip(buffers, (excess_series, count_series)):
                 _render(buf, series, x_axis, y_axis, fit_y=False)
             hi = max((max(buf.plot_data(limit)[1], default=0.0) for buf in buffers), default=0.0)
-            if len(self._buf_cs_clean):
+            # The ceiling reads the newest point of three series. They are
+            # fed together, but each is its own buffer, so ask all three.
+            if (len(self._buf_cs_clean) and len(self._buf_cs_score)
+                    and len(self._buf_cs_excess)):
                 target = (self._buf_cs_score.ys[-1] / 10.0
                           - self._buf_cs_excess.ys[-1] + self._buf_cs_clean.ys[-1])
                 xs, _ = self._buf_cs_clean.plot_data(limit)
@@ -810,420 +819,455 @@ class UpdatesMixin:
                 dpg.set_value(ceiling_series, [[], []])
             dpg.set_axis_limits(y_axis, 0.0, hi + max(1.0, hi * 0.05))
 
-        if self._panel_live("panel_score"):
-            _render(self._buf_score, "score_series", "score_x", "score_y")
-        if self._panel_live("panel_entropy"):
-            _render(self._buf_acc,   "acc_series",   "acc_x",   "acc_y")
+        with self._guard("panel_score"):
+            if self._panel_live("panel_score"):
+                _render(self._buf_score, "score_series", "score_x", "score_y")
+        with self._guard("panel_entropy"):
+            if self._panel_live("panel_entropy"):
+                _render(self._buf_acc,   "acc_series",   "acc_x",   "acc_y")
 
-        if self._panel_live("panel_temperature"):
-            _render(self._buf_temp, "panel_temp_series", "panel_temp_x", "panel_temp_y")
+        with self._guard("panel_temperature"):
+            if self._panel_live("panel_temperature"):
+                _render(self._buf_temp, "panel_temp_series", "panel_temp_x", "panel_temp_y")
 
         cs_on = dpg.get_value(self._cs_enabled)
-        if self._panel_live("panel_county_splits"):
-            dpg.configure_item("cs_charts_grp",   show=cs_on)
-            self._set_chart_inactive("cs_inactive_lbl", not cs_on)
-            if cs_on:
-                _render_county_counts("cs_excess_series", "cs_clean_series", "cs_clean_max",
-                                      "cs_excess_x", "cs_excess_y")
+        with self._guard("panel_county_splits"):
+            if self._panel_live("panel_county_splits"):
+                dpg.configure_item("cs_charts_grp",   show=cs_on)
+                self._set_chart_inactive("cs_inactive_lbl", not cs_on)
+                if cs_on:
+                    _render_county_counts("cs_excess_series", "cs_clean_series", "cs_clean_max",
+                                          "cs_excess_x", "cs_excess_y")
 
         pp_on    = dpg.get_value(self._pp_enabled)
 
-        if self._panel_live("panel_mm"):
-            dpg.configure_item("mm_plot_grp",     show=self._has_elections)
-            self._set_chart_inactive("mm_inactive_lbl", not self._has_elections)
-            if self._has_elections:
-                _render(self._buf_mm, "mm_series", "mm_x", "mm_y")
-        if self._panel_live("panel_eg"):
-            dpg.configure_item("eg_plot_grp",     show=self._has_elections)
-            self._set_chart_inactive("eg_inactive_lbl", not self._has_elections)
-            if self._has_elections:
-                _render(self._buf_eg, "eg_series", "eg_x", "eg_y")
-        if self._panel_live("panel_pb"):
-            dpg.configure_item("pb_plot_grp",     show=self._has_elections)
-            self._set_chart_inactive("pb_inactive_lbl", not self._has_elections)
-            if self._has_elections:
-                _render(self._buf_pb, "pb_series", "pb_x", "pb_y")
-        if self._panel_live("panel_pg"):
-            dpg.configure_item("pg_plot_grp",     show=self._has_elections)
-            self._set_chart_inactive("pg_inactive_lbl", not self._has_elections)
-            if self._has_elections:
-                _render(self._buf_pg, "pg_series", "pg_x", "pg_y", fit_y=False)
-        if self._panel_live("panel_dem_seats"):
-            dpg.configure_item("seats_plot_grp",     show=self._has_elections)
-            self._set_chart_inactive("seats_inactive_lbl", not self._has_elections)
-            if self._has_elections:
-                _render(self._buf_seats, "seats_series", "seats_x", "seats_y")
-        if self._panel_live("panel_majority"):
-            dpg.configure_item("majority_plot_grp",     show=self._has_elections)
-            self._set_chart_inactive("majority_inactive_lbl", not self._has_elections)
-            if self._has_elections:
-                _render(self._buf_maj_dem, "maj_dem_series", "maj_x", "maj_y", fit_y=False)
-                _render(self._buf_maj_rep, "maj_rep_series", "maj_x", "maj_y", fit_y=False)
-        if self._panel_live("panel_hinge"):
-            # Hinge needs election data AND an established threshold (the Hinge
-            # score enabled); otherwise it charts against a stale default.
-            hinge_active = self._has_elections and dpg.get_value(self._hinge_enabled)
-            dpg.configure_item("hinge_plot_grp",     show=hinge_active)
-            self._set_chart_inactive("hinge_inactive_lbl", not hinge_active)
-            if not hinge_active:
-                dpg.set_value(
-                    "hinge_inactive_lbl",
-                    "Load election data to use this panel."
-                    if not self._has_elections
-                    else "Enable the Hinge score to set a threshold for this panel.")
-            if hinge_active:
-                _render(self._buf_hinge, "hinge_series", "hinge_x", "hinge_y", fit_y=False)
-        if self._panel_live("panel_pp"):
-            dpg.configure_item("pp_plot_grp",     show=pp_on)
-            self._set_chart_inactive("pp_inactive_lbl", not pp_on)
-            if pp_on:
-                _render(self._buf_pp, "pp_series", "pp_x", "pp_y")
-        if self._panel_live("panel_reock"):
-            reock_on = dpg.get_value(self._reock_enabled)
-            dpg.configure_item("reock_plot_grp",     show=reock_on)
-            self._set_chart_inactive("reock_inactive_lbl", not reock_on)
-            if reock_on:
-                _render(self._buf_reock, "reock_series", "reock_x", "reock_y")
-        if self._panel_live("panel_representation"):
-            repr_on = dpg.get_value(self._representation_enabled)
-            dpg.configure_item("representation_plot_grp",     show=repr_on)
-            self._set_chart_inactive("representation_inactive_lbl", not repr_on)
-            if not repr_on:
-                dpg.set_value("representation_inactive_lbl",
-                              _race_panel_msg(self, "representation"))
-            if repr_on:
-                mode = dpg.get_value(self._rep_chart_mode)
-                overall = mode == "Overall"
-                seats = mode == "Opportunity count"
-                target_hi = 0.0
-                active_groups = set()
-                for group, buf in (("black", self._buf_rep_black_seats),
-                                   ("latino", self._buf_rep_latino_seats),
-                                   ("asian", self._buf_rep_asian_seats)):
-                    tag = f"representation_{group}_target_series"
-                    target = self.state.opportunity_targets.get(group, {})
-                    provided = self.state.race_groups_provided
-                    value = int(round(target.get("ceiling", 0.0)))
-                    # A manual target stands in for the heuristic gate, the
-                    # same rule the score itself applies.
-                    applicable = ((not provided or group in provided)
-                                  and target.get("target", 0) >= 1
-                                  and bool(target.get("feasible", False)
-                                           or target.get("manual", False)))
-                    if applicable:
-                        active_groups.add(group)
-                    dpg.configure_item(f"representation_{group}_series",
-                                       show=not overall and applicable)
-                    visible = seats and applicable and value > 0 and len(buf) > 0
-                    dpg.configure_item(tag, show=visible)
-                    if visible:
-                        xs, _ = buf.plot_data(limit)
-                        span = max(1.0, xs[-1] - xs[0])
-                        starts = xs[0] + np.arange(32) * span / 32
-                        dash_x = np.column_stack((starts, starts + span / 64)).ravel().tolist()
-                        dpg.set_value(tag, [dash_x, [value] * len(dash_x)])
-                        target_hi = max(target_hi, value)
-                    else:
-                        dpg.set_value(tag, [[], []])
-                dpg.configure_item("representation_overall_series", show=overall)
-                if mode != getattr(self, "_rep_mode", None):
-                    self._rep_mode = mode
-                    dpg.set_value("representation_chart_help", RADIO_HELP["opportunity"][mode])
+        with self._guard("panel_mm"):
+            if self._panel_live("panel_mm"):
+                dpg.configure_item("mm_plot_grp",     show=self._has_elections)
+                self._set_chart_inactive("mm_inactive_lbl", not self._has_elections)
+                if self._has_elections:
+                    _render(self._buf_mm, "mm_series", "mm_x", "mm_y")
+        with self._guard("panel_eg"):
+            if self._panel_live("panel_eg"):
+                dpg.configure_item("eg_plot_grp",     show=self._has_elections)
+                self._set_chart_inactive("eg_inactive_lbl", not self._has_elections)
+                if self._has_elections:
+                    _render(self._buf_eg, "eg_series", "eg_x", "eg_y")
+        with self._guard("panel_pb"):
+            if self._panel_live("panel_pb"):
+                dpg.configure_item("pb_plot_grp",     show=self._has_elections)
+                self._set_chart_inactive("pb_inactive_lbl", not self._has_elections)
+                if self._has_elections:
+                    _render(self._buf_pb, "pb_series", "pb_x", "pb_y")
+        with self._guard("panel_pg"):
+            if self._panel_live("panel_pg"):
+                dpg.configure_item("pg_plot_grp",     show=self._has_elections)
+                self._set_chart_inactive("pg_inactive_lbl", not self._has_elections)
+                if self._has_elections:
+                    _render(self._buf_pg, "pg_series", "pg_x", "pg_y", fit_y=False)
+        with self._guard("panel_dem_seats"):
+            if self._panel_live("panel_dem_seats"):
+                dpg.configure_item("seats_plot_grp",     show=self._has_elections)
+                self._set_chart_inactive("seats_inactive_lbl", not self._has_elections)
+                if self._has_elections:
+                    _render(self._buf_seats, "seats_series", "seats_x", "seats_y")
+        with self._guard("panel_majority"):
+            if self._panel_live("panel_majority"):
+                dpg.configure_item("majority_plot_grp",     show=self._has_elections)
+                self._set_chart_inactive("majority_inactive_lbl", not self._has_elections)
+                if self._has_elections:
+                    _render(self._buf_maj_dem, "maj_dem_series", "maj_x", "maj_y", fit_y=False)
+                    _render(self._buf_maj_rep, "maj_rep_series", "maj_x", "maj_y", fit_y=False)
+        with self._guard("panel_hinge"):
+            if self._panel_live("panel_hinge"):
+                # Hinge needs election data AND an established threshold (the Hinge
+                # score enabled); otherwise it charts against a stale default.
+                hinge_active = self._has_elections and dpg.get_value(self._hinge_enabled)
+                dpg.configure_item("hinge_plot_grp",     show=hinge_active)
+                self._set_chart_inactive("hinge_inactive_lbl", not hinge_active)
+                if not hinge_active:
+                    dpg.set_value(
+                        "hinge_inactive_lbl",
+                        "Load election data to use this panel."
+                        if not self._has_elections
+                        else "Enable the Hinge score to set a threshold for this panel.")
+                if hinge_active:
+                    _render(self._buf_hinge, "hinge_series", "hinge_x", "hinge_y", fit_y=False)
+        with self._guard("panel_pp"):
+            if self._panel_live("panel_pp"):
+                dpg.configure_item("pp_plot_grp",     show=pp_on)
+                self._set_chart_inactive("pp_inactive_lbl", not pp_on)
+                if pp_on:
+                    _render(self._buf_pp, "pp_series", "pp_x", "pp_y")
+        with self._guard("panel_reock"):
+            if self._panel_live("panel_reock"):
+                reock_on = dpg.get_value(self._reock_enabled)
+                dpg.configure_item("reock_plot_grp",     show=reock_on)
+                self._set_chart_inactive("reock_inactive_lbl", not reock_on)
+                if reock_on:
+                    _render(self._buf_reock, "reock_series", "reock_x", "reock_y")
+        with self._guard("panel_representation"):
+            if self._panel_live("panel_representation"):
+                repr_on = dpg.get_value(self._representation_enabled)
+                dpg.configure_item("representation_plot_grp",     show=repr_on)
+                self._set_chart_inactive("representation_inactive_lbl", not repr_on)
+                if not repr_on:
+                    dpg.set_value("representation_inactive_lbl",
+                                  _race_panel_msg(self, "representation"))
+                if repr_on:
+                    mode = dpg.get_value(self._rep_chart_mode)
+                    overall = mode == "Overall"
+                    seats = mode == "Opportunity count"
+                    target_hi = 0.0
+                    active_groups = set()
+                    for group, buf in (("black", self._buf_rep_black_seats),
+                                       ("latino", self._buf_rep_latino_seats),
+                                       ("asian", self._buf_rep_asian_seats)):
+                        tag = f"representation_{group}_target_series"
+                        target = self.state.opportunity_targets.get(group, {})
+                        provided = self.state.race_groups_provided
+                        value = int(round(target.get("ceiling", 0.0)))
+                        # A manual target stands in for the heuristic gate, the
+                        # same rule the score itself applies.
+                        applicable = ((not provided or group in provided)
+                                      and target.get("target", 0) >= 1
+                                      and bool(target.get("feasible", False)
+                                               or target.get("manual", False)))
+                        if applicable:
+                            active_groups.add(group)
+                        dpg.configure_item(f"representation_{group}_series",
+                                           show=not overall and applicable)
+                        visible = seats and applicable and value > 0 and len(buf) > 0
+                        dpg.configure_item(tag, show=visible)
+                        if visible:
+                            xs, _ = buf.plot_data(limit)
+                            span = max(1.0, xs[-1] - xs[0])
+                            starts = xs[0] + np.arange(32) * span / 32
+                            dash_x = np.column_stack((starts, starts + span / 64)).ravel().tolist()
+                            dpg.set_value(tag, [dash_x, [value] * len(dash_x)])
+                            target_hi = max(target_hi, value)
+                        else:
+                            dpg.set_value(tag, [[], []])
+                    dpg.configure_item("representation_overall_series", show=overall)
+                    if mode != getattr(self, "_rep_mode", None):
+                        self._rep_mode = mode
+                        dpg.set_value("representation_chart_help", RADIO_HELP["opportunity"][mode])
+                        if overall:
+                            dpg.configure_item("representation_y", label="Penalty (0 = best)")
+                            dpg.set_axis_limits("representation_y", 0.0, 100.0)
+                        elif seats:
+                            dpg.configure_item("representation_y",
+                                               label="Opportunity count")
+                        else:
+                            dpg.configure_item("representation_y",
+                                               label="Rating (100 = proportional)")
+                            dpg.set_axis_limits("representation_y", 0.0, 100.0)
                     if overall:
-                        dpg.configure_item("representation_y", label="Penalty (0 = best)")
-                        dpg.set_axis_limits("representation_y", 0.0, 100.0)
-                    elif seats:
-                        dpg.configure_item("representation_y",
-                                           label="Opportunity count")
+                        # The combined penalty actually minimized in annealing.
+                        _render(self._buf_rep_overall, "representation_overall_series",
+                                "representation_x", "representation_y", fit_y=False)
                     else:
-                        dpg.configure_item("representation_y",
-                                           label="Rating (100 = proportional)")
-                        dpg.set_axis_limits("representation_y", 0.0, 100.0)
-                if overall:
-                    # The combined penalty actually minimized in annealing.
-                    _render(self._buf_rep_overall, "representation_overall_series",
-                            "representation_x", "representation_y", fit_y=False)
-                else:
-                    bufs = ((self._buf_rep_black_seats, self._buf_rep_latino_seats,
-                             self._buf_rep_asian_seats) if seats else
-                            (self._buf_rep_black, self._buf_rep_latino, self._buf_rep_asian))
-                    _render(bufs[0], "representation_black_series",
-                            "representation_x", "representation_y", fit_y=False)
-                    _render(bufs[1], "representation_latino_series",
-                            "representation_x", "representation_y", fit_y=False)
-                    _render(bufs[2], "representation_asian_series",
-                            "representation_x", "representation_y", fit_y=False)
-                    if seats:
-                        # Variable y-axis: fit to the largest opportunity count across the
-                        # three groups in the current window, with a little
-                        # headroom.  Seats top out at the district count, so the
-                        # fixed 0-100 rating scale would bury the lines at the
-                        # bottom.
-                        hi = target_hi
-                        for group, _b in zip(("black", "latino", "asian"), bufs):
-                            if group in active_groups and len(_b):
-                                hi = max(hi, max(_b.plot_data(limit)[1]))
-                        dpg.set_axis_limits("representation_y", 0.0, hi + max(0.1, hi * 0.05))
-        if dpg.is_item_shown("popup_representation"):
-            self._sync_opportunity_target_rows()
-            # Targets are run-constant, so rebuild the text only when they change
-            # rather than every frame the popup happens to be open.
-            _tg = self.state.opportunity_targets
-            if _tg is not getattr(self, "_repr_targets_shown", None):
-                self._repr_targets_shown = _tg
-                _lines = _opportunity_target_lines(
-                    _tg, self.state.race_groups_provided)
-                for _item, _row in zip(self._repr_target_lbls,
-                                       _lines + [None] * len(self._repr_target_lbls)):
-                    dpg.configure_item(_item, show=_row is not None)
-                    if _row is not None:
-                        dpg.set_value(_item, _row[0])
-                        self.theme.retoken(_item, _row[1])
-                dpg.configure_item(self._repr_counts_lbl, show=not _lines)
-        if self._panel_live("panel_minority_cohesion"):
-            mc_on = dpg.get_value(self._minority_cohesion_enabled)
-            dpg.configure_item("minority_cohesion_plot_grp", show=mc_on)
-            self._set_chart_inactive("minority_cohesion_inactive_lbl", not mc_on)
-            if not mc_on:
-                dpg.set_value("minority_cohesion_inactive_lbl",
-                              _race_panel_msg(self, "minority_cohesion"))
-            if mc_on:
-                overall = dpg.get_value(self._cohesion_chart_mode) == "Overall"
-                dpg.configure_item("minority_cohesion_overall_series", show=overall)
-                for _s in ("minority_cohesion_black_series",
-                           "minority_cohesion_latino_series",
-                           "minority_cohesion_asian_series"):
-                    dpg.configure_item(_s, show=not overall)
-                if overall != getattr(self, "_coh_overall_mode", None):
-                    self._coh_overall_mode = overall
-                    dpg.set_value("minority_cohesion_chart_help",
-                                  RADIO_HELP["severance"]["Overall" if overall else "By group"])
+                        bufs = ((self._buf_rep_black_seats, self._buf_rep_latino_seats,
+                                 self._buf_rep_asian_seats) if seats else
+                                (self._buf_rep_black, self._buf_rep_latino, self._buf_rep_asian))
+                        _render(bufs[0], "representation_black_series",
+                                "representation_x", "representation_y", fit_y=False)
+                        _render(bufs[1], "representation_latino_series",
+                                "representation_x", "representation_y", fit_y=False)
+                        _render(bufs[2], "representation_asian_series",
+                                "representation_x", "representation_y", fit_y=False)
+                        if seats:
+                            # Variable y-axis: fit to the largest opportunity count across the
+                            # three groups in the current window, with a little
+                            # headroom.  Seats top out at the district count, so the
+                            # fixed 0-100 rating scale would bury the lines at the
+                            # bottom.
+                            hi = target_hi
+                            for group, _b in zip(("black", "latino", "asian"), bufs):
+                                if group in active_groups and len(_b):
+                                    hi = max(hi, max(_b.plot_data(limit)[1]))
+                            dpg.set_axis_limits("representation_y", 0.0, hi + max(0.1, hi * 0.05))
+        with self._guard("popup_representation"):
+            if dpg.is_item_shown("popup_representation"):
+                self._sync_opportunity_target_rows()
+                # Targets are run-constant, so rebuild the text only when they change
+                # rather than every frame the popup happens to be open.
+                _tg = self.state.opportunity_targets
+                if _tg is not getattr(self, "_repr_targets_shown", None):
+                    self._repr_targets_shown = _tg
+                    _lines = _opportunity_target_lines(
+                        _tg, self.state.race_groups_provided)
+                    for _item, _row in zip(self._repr_target_lbls,
+                                           _lines + [None] * len(self._repr_target_lbls)):
+                        dpg.configure_item(_item, show=_row is not None)
+                        if _row is not None:
+                            dpg.set_value(_item, _row[0])
+                            self.theme.retoken(_item, _row[1])
+                    dpg.configure_item(self._repr_counts_lbl, show=not _lines)
+        with self._guard("panel_minority_cohesion"):
+            if self._panel_live("panel_minority_cohesion"):
+                mc_on = dpg.get_value(self._minority_cohesion_enabled)
+                dpg.configure_item("minority_cohesion_plot_grp", show=mc_on)
+                self._set_chart_inactive("minority_cohesion_inactive_lbl", not mc_on)
+                if not mc_on:
+                    dpg.set_value("minority_cohesion_inactive_lbl",
+                                  _race_panel_msg(self, "minority_cohesion"))
+                if mc_on:
+                    overall = dpg.get_value(self._cohesion_chart_mode) == "Overall"
+                    dpg.configure_item("minority_cohesion_overall_series", show=overall)
+                    for _s in ("minority_cohesion_black_series",
+                               "minority_cohesion_latino_series",
+                               "minority_cohesion_asian_series"):
+                        dpg.configure_item(_s, show=not overall)
+                    if overall != getattr(self, "_coh_overall_mode", None):
+                        self._coh_overall_mode = overall
+                        dpg.set_value("minority_cohesion_chart_help",
+                                      RADIO_HELP["severance"]["Overall" if overall else "By group"])
+                        dpg.configure_item(
+                            "minority_cohesion_y",
+                            label="Penalty (0 = best)" if overall else "Neighborhood intact (%)")
+                        dpg.set_axis_limits("minority_cohesion_y", -4.0, 104.0)
+                    if overall:
+                        # The combined penalty actually minimized in annealing.
+                        _render(self._buf_coh_overall, "minority_cohesion_overall_series",
+                                "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
+                    else:
+                        _render(self._buf_coh_black,  "minority_cohesion_black_series",
+                                "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
+                        _render(self._buf_coh_latino, "minority_cohesion_latino_series",
+                                "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
+                        _render(self._buf_coh_asian,  "minority_cohesion_asian_series",
+                                "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
+        with self._guard("panel_community_congruence"):
+            if self._panel_live("panel_community_congruence"):
+                cc_on = dpg.get_value(self._community_congruence_enabled)
+                dpg.configure_item("community_congruence_plot_grp", show=cc_on)
+                self._set_chart_inactive("community_congruence_inactive_lbl", not cc_on)
+                if not cc_on:
+                    dpg.set_value("community_congruence_inactive_lbl",
+                                  _race_panel_msg(self, "community_congruence"))
+                if cc_on:
+                    overall = dpg.get_value(self._congruence_chart_mode) == "Overall"
+                    dpg.configure_item("community_congruence_overall_series", show=overall)
+                    for _s in ("community_congruence_black_series",
+                               "community_congruence_latino_series",
+                               "community_congruence_asian_series"):
+                        dpg.configure_item(_s, show=not overall)
+                    if overall != getattr(self, "_cong_overall_mode", None):
+                        self._cong_overall_mode = overall
+                        dpg.set_value("community_congruence_chart_help",
+                                      RADIO_HELP["dispersion"][
+                                          "Overall" if overall else "By group"])
+                        dpg.configure_item(
+                            "community_congruence_y",
+                            label="Penalty (0 = best)" if overall else "Congruence (%)")
+                        dpg.set_axis_limits("community_congruence_y", 0.0, 100.0)
+                    if overall:
+                        # The combined penalty actually minimized in annealing.
+                        _render(self._buf_cong_overall,
+                                "community_congruence_overall_series",
+                                "community_congruence_x", "community_congruence_y",
+                                fit_y=False)
+                    else:
+                        _render(self._buf_cong_black,  "community_congruence_black_series",
+                                "community_congruence_x", "community_congruence_y",
+                                fit_y=False)
+                        _render(self._buf_cong_latino, "community_congruence_latino_series",
+                                "community_congruence_x", "community_congruence_y",
+                                fit_y=False)
+                        _render(self._buf_cong_asian,  "community_congruence_asian_series",
+                                "community_congruence_x", "community_congruence_y",
+                                fit_y=False)
+        with self._guard("panel_hc"):
+            if self._panel_live("panel_hc"):
+                hc_on = dpg.get_value(self._hc_enabled)
+                dpg.configure_item("hc_plot_grp",     show=hc_on)
+                self._set_chart_inactive("hc_inactive_lbl", not hc_on)
+                if hc_on:
+                    _render(self._buf_hc, "hc_series", "hc_x", "hc_y")
+        with self._guard("panel_hsplit"):
+            if self._panel_live("panel_hsplit"):
+                hs_on = dpg.get_value(self._hsplit_enabled)
+                dpg.configure_item("hsplit_plot_grp",     show=hs_on)
+                self._set_chart_inactive("hsplit_inactive_lbl", not hs_on)
+                if hs_on:
+                    counts = dpg.get_value(self._hsplit_chart_mode) == "Counts"
+                    dpg.configure_item("hsplit_series", show=not counts)
+                    dpg.configure_item("hsplit_excess_series", show=counts)
+                    dpg.configure_item("hsplit_scd_series", show=counts)
+                    dpg.configure_item("hsplit_target_series", show=counts)
                     dpg.configure_item(
-                        "minority_cohesion_y",
-                        label="Penalty (0 = best)" if overall else "Neighborhood intact (%)")
-                    dpg.set_axis_limits("minority_cohesion_y", -4.0, 104.0)
-                if overall:
-                    # The combined penalty actually minimized in annealing.
-                    _render(self._buf_coh_overall, "minority_cohesion_overall_series",
-                            "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
-                else:
-                    _render(self._buf_coh_black,  "minority_cohesion_black_series",
-                            "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
-                    _render(self._buf_coh_latino, "minority_cohesion_latino_series",
-                            "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
-                    _render(self._buf_coh_asian,  "minority_cohesion_asian_series",
-                            "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
-        if self._panel_live("panel_community_congruence"):
-            cc_on = dpg.get_value(self._community_congruence_enabled)
-            dpg.configure_item("community_congruence_plot_grp", show=cc_on)
-            self._set_chart_inactive("community_congruence_inactive_lbl", not cc_on)
-            if not cc_on:
-                dpg.set_value("community_congruence_inactive_lbl",
-                              _race_panel_msg(self, "community_congruence"))
-            if cc_on:
-                overall = dpg.get_value(self._congruence_chart_mode) == "Overall"
-                dpg.configure_item("community_congruence_overall_series", show=overall)
-                for _s in ("community_congruence_black_series",
-                           "community_congruence_latino_series",
-                           "community_congruence_asian_series"):
-                    dpg.configure_item(_s, show=not overall)
-                if overall != getattr(self, "_cong_overall_mode", None):
-                    self._cong_overall_mode = overall
-                    dpg.set_value("community_congruence_chart_help",
-                                  RADIO_HELP["dispersion"]["Overall" if overall else "By group"])
-                    dpg.configure_item(
-                        "community_congruence_y",
-                        label="Penalty (0 = best)" if overall else "Congruence (%)")
-                    dpg.set_axis_limits("community_congruence_y", 0.0, 100.0)
-                if overall:
-                    # The combined penalty actually minimized in annealing.
-                    _render(self._buf_cong_overall,
-                            "community_congruence_overall_series",
-                            "community_congruence_x", "community_congruence_y",
-                            fit_y=False)
-                else:
-                    _render(self._buf_cong_black,  "community_congruence_black_series",
-                            "community_congruence_x", "community_congruence_y",
-                            fit_y=False)
-                    _render(self._buf_cong_latino, "community_congruence_latino_series",
-                            "community_congruence_x", "community_congruence_y",
-                            fit_y=False)
-                    _render(self._buf_cong_asian,  "community_congruence_asian_series",
-                            "community_congruence_x", "community_congruence_y",
-                            fit_y=False)
-        if self._panel_live("panel_hc"):
-            hc_on = dpg.get_value(self._hc_enabled)
-            dpg.configure_item("hc_plot_grp",     show=hc_on)
-            self._set_chart_inactive("hc_inactive_lbl", not hc_on)
-            if hc_on:
-                _render(self._buf_hc, "hc_series", "hc_x", "hc_y")
-        if self._panel_live("panel_hsplit"):
-            hs_on = dpg.get_value(self._hsplit_enabled)
-            dpg.configure_item("hsplit_plot_grp",     show=hs_on)
-            self._set_chart_inactive("hsplit_inactive_lbl", not hs_on)
-            if hs_on:
-                counts = dpg.get_value(self._hsplit_chart_mode) == "Counts"
-                dpg.configure_item("hsplit_series", show=not counts)
-                dpg.configure_item("hsplit_excess_series", show=counts)
-                dpg.configure_item("hsplit_scd_series", show=counts)
-                dpg.configure_item("hsplit_target_series", show=counts)
-                dpg.configure_item("hsplit_y", label="Count" if counts else "Penalty (0 = best)")
-                if counts:
-                    _render_county_counts("hsplit_excess_series", "hsplit_scd_series",
-                                          "hsplit_target_series", "hsplit_x", "hsplit_y")
-                else:
-                    _render(self._buf_hsplit, "hsplit_series", "hsplit_x", "hsplit_y",
-                            fit_y=False)
-                    hi = max(self._buf_hsplit.plot_data(limit)[1], default=0.0)
-                    dpg.set_axis_limits("hsplit_y", 0.0, hi + max(0.01, hi * 0.05))
-        if self._panel_live("panel_hprop"):
-            dpg.configure_item("hprop_plot_grp",     show=self._has_elections)
-            self._set_chart_inactive("hprop_inactive_lbl", not self._has_elections)
-            if self._has_elections:
-                _render(self._buf_hprop, "hprop_series", "hprop_x", "hprop_y")
-                _render(self._buf_inversion, "hprop_inversion_series", "hprop_x", "hprop_y")
-        if self._panel_live("panel_hcmp"):
-            dpg.configure_item("hcmp_plot_grp",     show=self._has_elections)
-            self._set_chart_inactive("hcmp_inactive_lbl", not self._has_elections)
-            if self._has_elections:
-                _render(self._buf_hcmp, "hcmp_series", "hcmp_x", "hcmp_y")
-        if self._panel_live("panel_popdev"):
-            # The ratchet records deviation each iteration (force_pop_components),
-            # so the chart has real data even when the score weight is 0.
-            popdev_on = (dpg.get_value(self._popdev_enabled)
-                         or dpg.get_value(self._tolerance_ratchet_mode) != "Off")
-            dpg.configure_item("popdev_plot_grp",     show=popdev_on)
-            self._set_chart_inactive("popdev_inactive_lbl", not popdev_on)
-            if popdev_on:
-                _render(self._buf_popdev_max,  "popdev_max_series",  "popdev_x", "popdev_y")
-                _render(self._buf_popdev_mean, "popdev_mean_series", "popdev_x", "popdev_y")
-                # Fit x-axis to data; set y-axis with floor at 0 and reasonable headroom.
-                dpg.fit_axis_data("popdev_x")
-                y_max = (float(np.nanmax(self._buf_popdev_max.ys))
-                         if len(self._buf_popdev_max) else 1.0)
-                dpg.set_axis_limits("popdev_y", 0.0, max(y_max * 1.15, 2.0))
-        if self._panel_live("panel_alignment"):
-            align_on = (dpg.get_value(self._alignment_enabled)
-                        and self.runner is not None
-                        and self.runner.alignment_data is not None)
-            values = dpg.get_value(self._alignment_chart_mode) == "Districts"
-            dpg.configure_item("alignment_plot_grp", show=align_on and not values)
-            self._set_chart_inactive("alignment_inactive_lbl", not align_on)
-            dpg.configure_item("alignment_values_plot_grp", show=align_on and values)
-            if align_on:
-                _render(self._buf_align_penalty, "alignment_penalty_series",
-                        "alignment_x", "alignment_y")
-                _render(self._buf_align_mean, "alignment_mean_series",
-                        "alignment_values_x", "alignment_value_y")
-                _render(self._buf_align_min, "alignment_min_series",
-                        "alignment_values_x", "alignment_value_y")
-                dpg.set_axis_limits("alignment_y", 0.0, 100.0)
-                dpg.set_axis_limits("alignment_value_y", 0.0, 100.0)
-        if self._panel_live("panel_cut_edges"):
-            _render(self._buf_cuts, "cuts_series", "cuts_x", "cuts_y")
+                        "hsplit_y",
+                        label="Count" if counts else "Penalty (0 = best)")
+                    if counts:
+                        _render_county_counts("hsplit_excess_series", "hsplit_scd_series",
+                                              "hsplit_target_series", "hsplit_x", "hsplit_y")
+                    else:
+                        _render(self._buf_hsplit, "hsplit_series", "hsplit_x", "hsplit_y",
+                                fit_y=False)
+                        hi = max(self._buf_hsplit.plot_data(limit)[1], default=0.0)
+                        dpg.set_axis_limits("hsplit_y", 0.0, hi + max(0.01, hi * 0.05))
+        with self._guard("panel_hprop"):
+            if self._panel_live("panel_hprop"):
+                dpg.configure_item("hprop_plot_grp",     show=self._has_elections)
+                self._set_chart_inactive("hprop_inactive_lbl", not self._has_elections)
+                if self._has_elections:
+                    _render(self._buf_hprop, "hprop_series", "hprop_x", "hprop_y")
+                    _render(self._buf_inversion, "hprop_inversion_series", "hprop_x", "hprop_y")
+        with self._guard("panel_hcmp"):
+            if self._panel_live("panel_hcmp"):
+                dpg.configure_item("hcmp_plot_grp",     show=self._has_elections)
+                self._set_chart_inactive("hcmp_inactive_lbl", not self._has_elections)
+                if self._has_elections:
+                    _render(self._buf_hcmp, "hcmp_series", "hcmp_x", "hcmp_y")
+        with self._guard("panel_popdev"):
+            if self._panel_live("panel_popdev"):
+                # The ratchet records deviation each iteration (force_pop_components),
+                # so the chart has real data even when the score weight is 0.
+                popdev_on = (dpg.get_value(self._popdev_enabled)
+                             or dpg.get_value(self._tolerance_ratchet_mode) != "Off")
+                dpg.configure_item("popdev_plot_grp",     show=popdev_on)
+                self._set_chart_inactive("popdev_inactive_lbl", not popdev_on)
+                if popdev_on:
+                    _render(self._buf_popdev_max,  "popdev_max_series",  "popdev_x", "popdev_y")
+                    _render(self._buf_popdev_mean, "popdev_mean_series", "popdev_x", "popdev_y")
+                    # Fit x-axis to data; set y-axis with floor at 0 and reasonable headroom.
+                    dpg.fit_axis_data("popdev_x")
+                    y_max = (float(np.nanmax(self._buf_popdev_max.ys))
+                             if len(self._buf_popdev_max) else 1.0)
+                    dpg.set_axis_limits("popdev_y", 0.0, max(y_max * 1.15, 2.0))
+        with self._guard("panel_alignment"):
+            if self._panel_live("panel_alignment"):
+                align_on = (dpg.get_value(self._alignment_enabled)
+                            and self.runner is not None
+                            and self.runner.alignment_data is not None)
+                values = dpg.get_value(self._alignment_chart_mode) == "Districts"
+                dpg.configure_item("alignment_plot_grp", show=align_on and not values)
+                self._set_chart_inactive("alignment_inactive_lbl", not align_on)
+                dpg.configure_item("alignment_values_plot_grp", show=align_on and values)
+                if align_on:
+                    _render(self._buf_align_penalty, "alignment_penalty_series",
+                            "alignment_x", "alignment_y")
+                    _render(self._buf_align_mean, "alignment_mean_series",
+                            "alignment_values_x", "alignment_value_y")
+                    _render(self._buf_align_min, "alignment_min_series",
+                            "alignment_values_x", "alignment_value_y")
+                    dpg.set_axis_limits("alignment_y", 0.0, 100.0)
+                    dpg.set_axis_limits("alignment_value_y", 0.0, 100.0)
+        with self._guard("panel_cut_edges"):
+            if self._panel_live("panel_cut_edges"):
+                _render(self._buf_cuts, "cuts_series", "cuts_x", "cuts_y")
 
         # Score Contributors panel — live bars grouped by goal. score_breakdown
         # holds raw weighted contributions; shares are derived here over every
         # contributor, so the goal shares on screen sum to 100.
-        if self._panel_live("panel_score_contrib"):
-            with self.state._lock:
-                bd = dict(self.state.score_breakdown)
-                report = self.state.collinearity
-            preset, states = self._goal_snapshot()
-            groups = self._contrib_groups(bd, preset)
-            total = sum(v for _k, items in groups for _n, v in items)
-            detail = bool(dpg.get_value(self._contrib_detail))
-            # The collinearity log keys its shares by term; the bars and the
-            # table are keyed by the breakdown's display names, which is what
-            # TERM_LABELS translates.
-            influence = (None if report is None else
-                         {TERM_LABELS[k]: v
-                          for k, v in report.all.influence.items()
-                          if k in TERM_LABELS})
-            sig = (detail, self._place_unit, round(total, 4),
-                   tuple((k, tuple((n, round(v, 5)) for n, v in items))
-                         for k, items in groups),
-                   None if report is None else report.iteration,
-                   tuple(sorted((g, s.label, s.exact)
-                                for g, s in states.items())))
-            if sig != self._contrib_sig:
-                self._contrib_sig = sig
-                self._render_score_contrib(groups, total, states, detail,
-                                           influence)
+        with self._guard("panel_score_contrib"):
+            if self._panel_live("panel_score_contrib"):
+                with self.state._lock:
+                    bd = dict(self.state.score_breakdown)
+                    report = self.state.collinearity
+                preset, states = self._goal_snapshot()
+                groups = self._contrib_groups(bd, preset)
+                total = sum(v for _k, items in groups for _n, v in items)
+                detail = bool(dpg.get_value(self._contrib_detail))
+                # The collinearity log keys its shares by term; the bars and the
+                # table are keyed by the breakdown's display names, which is what
+                # TERM_LABELS translates.
+                influence = (None if report is None else
+                             {TERM_LABELS[k]: v
+                              for k, v in report.all.influence.items()
+                              if k in TERM_LABELS})
+                sig = (detail, self._place_unit, round(total, 4),
+                       tuple((k, tuple((n, round(v, 5)) for n, v in items))
+                             for k, items in groups),
+                       None if report is None else report.iteration,
+                       tuple(sorted((g, s.label, s.exact)
+                                    for g, s in states.items())))
+                if sig != self._contrib_sig:
+                    self._contrib_sig = sig
+                    self._render_score_contrib(groups, total, states, detail,
+                                               influence)
 
         # Partisanship panel — live bar chart from current assignment
-        if self._panel_live("panel_partisanship"):
-            from mosaic.gui.map_view import _PARTISAN_BREAKS
-            with self.state._lock:
-                _pa = (self.state.current_assignment.copy()
-                       if self.state.current_assignment is not None else None)
-                _pnd = self.state.num_districts
-            # Follows the map's Older / Newer / Projected selector: this is the
-            # chart twin of the Results - District fill.
-            _shares = (self._view_shares(self._trend_view_map, _pa, _pnd)
-                       if _pa is not None else None)
-            if _shares is not None:
-                sorted_shares = np.sort(_shares)
-                ranks = np.arange(1, len(sorted_shares) + 1, dtype=float)
-                bucket_idx = np.searchsorted(_PARTISAN_BREAKS, sorted_shares, side="right") - 1
-                bucket_idx = np.clip(bucket_idx, 0, len(_PARTISAN_BREAKS) - 1)
-                for bi in range(len(_PARTISAN_BREAKS)):
-                    mask = bucket_idx == bi
-                    dpg.set_value(
-                        self._partisan_bar_series[bi],
-                        [ranks[mask].tolist(), (sorted_shares[mask] * 100.0).tolist()],
-                    )
-                n = len(sorted_shares)
-                dpg.set_value("partisan_ref", [[0.5, n + 0.5], [50.0, 50.0]])
-                median_x = (n + 1) / 2.0
-                dpg.set_value("partisan_median", [[median_x, median_x], [0.0, 100.0]])
-                dpg.fit_axis_data("partisan_x")
-                dpg.set_axis_limits("partisan_y", 0.0, 100.0)
+        with self._guard("panel_partisanship"):
+            if self._panel_live("panel_partisanship"):
+                from mosaic.gui.map_view import _PARTISAN_BREAKS
+                with self.state._lock:
+                    _pa = (self.state.current_assignment.copy()
+                           if self.state.current_assignment is not None else None)
+                    _pnd = self.state.num_districts
+                # Follows the map's Older / Newer / Projected selector: this is the
+                # chart twin of the Results - District fill.
+                _shares = (self._view_shares(self._trend_view_map, _pa, _pnd)
+                           if _pa is not None else None)
+                if _shares is not None:
+                    sorted_shares = np.sort(_shares)
+                    ranks = np.arange(1, len(sorted_shares) + 1, dtype=float)
+                    bucket_idx = np.searchsorted(_PARTISAN_BREAKS, sorted_shares, side="right") - 1
+                    bucket_idx = np.clip(bucket_idx, 0, len(_PARTISAN_BREAKS) - 1)
+                    for bi in range(len(_PARTISAN_BREAKS)):
+                        mask = bucket_idx == bi
+                        dpg.set_value(
+                            self._partisan_bar_series[bi],
+                            [ranks[mask].tolist(), (sorted_shares[mask] * 100.0).tolist()],
+                        )
+                    n = len(sorted_shares)
+                    dpg.set_value("partisan_ref", [[0.5, n + 0.5], [50.0, 50.0]])
+                    median_x = (n + 1) / 2.0
+                    dpg.set_value("partisan_median", [[median_x, median_x], [0.0, 100.0]])
+                    dpg.fit_axis_data("partisan_x")
+                    dpg.set_axis_limits("partisan_y", 0.0, 100.0)
 
         # Win Chance panel — same layout, Y = P(D wins) via unified Gaussian model
-        if self._panel_live("panel_win_chance"):
-            import math
+        with self._guard("panel_win_chance"):
+            if self._panel_live("panel_win_chance"):
+                import math
 
-            from mosaic.gui.map_view import _PARTISAN_BREAKS
-            from mosaic.scoring.partisan import k_to_sigma, p_win_gaussian
-            with self.state._lock:
-                _wa = (self.state.current_assignment.copy()
-                       if self.state.current_assignment is not None else None)
-                _wnd = self.state.num_districts
-            _shares = (self._view_shares(self._trend_view_win, _wa, _wnd)
-                       if _wa is not None else None)
-            if _shares is not None:
-                _sigma_d    = k_to_sigma(dpg.get_value(self._win_prob))
-                _sigma_comb = math.sqrt(dpg.get_value(self._swing_sigma) ** 2 + _sigma_d ** 2)
-                _p_win = p_win_gaussian(_shares, _sigma_comb)
-                sorted_p = np.sort(_p_win)
-                wranks = np.arange(1, len(sorted_p) + 1, dtype=float)
-                wbucket = np.searchsorted(_PARTISAN_BREAKS, sorted_p, side="right") - 1
-                wbucket = np.clip(wbucket, 0, len(_PARTISAN_BREAKS) - 1)
-                for bi in range(len(_PARTISAN_BREAKS)):
-                    mask = wbucket == bi
-                    dpg.set_value(
-                        self._win_chance_bar_series[bi],
-                        [wranks[mask].tolist(), (sorted_p[mask] * 100.0).tolist()],
-                    )
-                wn = len(sorted_p)
-                dpg.set_value("win_chance_ref", [[0.5, wn + 0.5], [50.0, 50.0]])
-                wmedian_x = (wn + 1) / 2.0
-                dpg.set_value("win_chance_median", [[wmedian_x, wmedian_x], [0.0, 100.0]])
-                dpg.fit_axis_data("win_chance_x")
-                dpg.set_axis_limits("win_chance_y", 0.0, 100.0)
+                from mosaic.gui.map_view import _PARTISAN_BREAKS
+                from mosaic.scoring.partisan import k_to_sigma, p_win_gaussian
+                with self.state._lock:
+                    _wa = (self.state.current_assignment.copy()
+                           if self.state.current_assignment is not None else None)
+                    _wnd = self.state.num_districts
+                _shares = (self._view_shares(self._trend_view_win, _wa, _wnd)
+                           if _wa is not None else None)
+                if _shares is not None:
+                    _sigma_d    = k_to_sigma(dpg.get_value(self._win_prob))
+                    _sigma_comb = math.sqrt(dpg.get_value(self._swing_sigma) ** 2 + _sigma_d ** 2)
+                    _p_win = p_win_gaussian(_shares, _sigma_comb)
+                    sorted_p = np.sort(_p_win)
+                    wranks = np.arange(1, len(sorted_p) + 1, dtype=float)
+                    wbucket = np.searchsorted(_PARTISAN_BREAKS, sorted_p, side="right") - 1
+                    wbucket = np.clip(wbucket, 0, len(_PARTISAN_BREAKS) - 1)
+                    for bi in range(len(_PARTISAN_BREAKS)):
+                        mask = wbucket == bi
+                        dpg.set_value(
+                            self._win_chance_bar_series[bi],
+                            [wranks[mask].tolist(), (sorted_p[mask] * 100.0).tolist()],
+                        )
+                    wn = len(sorted_p)
+                    dpg.set_value("win_chance_ref", [[0.5, wn + 0.5], [50.0, 50.0]])
+                    wmedian_x = (wn + 1) / 2.0
+                    dpg.set_value("win_chance_median", [[wmedian_x, wmedian_x], [0.0, 100.0]])
+                    dpg.fit_axis_data("win_chance_x")
+                    dpg.set_axis_limits("win_chance_y", 0.0, 100.0)
 
-        self._update_likely_seats()
-        self._update_collinearity()
+        with self._guard("likely_seats"):
+            self._update_likely_seats()
+        with self._guard("collinearity"):
+            self._update_collinearity()
 
         # District Info table — per-district metrics for the current plan
-        self._update_district_info_table()
+        with self._guard("district_info"):
+            self._update_district_info_table()
 
         # Texas House county rule: status line and the County Rule view
-        self._update_county_rule()
+        with self._guard("county_rule"):
+            self._update_county_rule()
 
         # Phase plot (metric-vs-metric trajectory); no-op unless its panel is open
-        self._update_phase_plot()
+        with self._guard("comet_plot"):
+            self._update_phase_plot()
 
         # ── Keyboard shortcuts (Ctrl+N/O/S/W) ─────────────────────────────────
         _ctrl = (dpg.is_key_down(dpg.mvKey_LControl)
