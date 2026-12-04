@@ -301,6 +301,11 @@ class PhaseMixin:
         with self.state._lock:
             iters, cols = self.state.history.columns((xa, ya), with_tail=True)
         xh, yh = cols[xa], cols[ya]
+        # One snapshot, taken under the lock above, at one length: every
+        # index computed below is into all three arrays.
+        if not len(iters) == len(xh) == len(yh):
+            common = min(len(iters), len(xh), len(yh))
+            iters, xh, yh = iters[:common], xh[:common], yh[:common]
         ok = ~(np.isnan(xh) | np.isnan(yh))     # before a chart's series began
         if not ok.all():
             iters, xh, yh = iters[ok], xh[ok], yh[ok]

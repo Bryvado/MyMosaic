@@ -206,6 +206,11 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         self._has_elections: bool = False
         self._init_trend_state()
         self._init_county_rule_state()
+        # Per-frame chart and panel updaters that have failed this session
+        # (see RenderMixin._guard), and whether a failure should raise
+        # instead: the tests turn that on so a broken chart fails loudly.
+        self._updater_errors: dict[str, int] = {}
+        self._updater_strict: bool = False
 
         # Fine Tune: a "continue-refining" mode that reseeds each run from the
         # current on-screen map (mutually exclusive with Start from Plan). _saved holds
@@ -449,10 +454,14 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
             self._tick_session_action()
             if not self._session_action_pending() and not self._workflow_blocks_main:
                 self._update_ui()
-        self._refresh_ens_hist()
-        self._refresh_ens_scatter()
-        self._refresh_ens_roster()
-        self._refresh_ens_map()
+        with self._guard("batch_histogram"):
+            self._refresh_ens_hist()
+        with self._guard("batch_scatter"):
+            self._refresh_ens_scatter()
+        with self._guard("batch_roster"):
+            self._refresh_ens_roster()
+        with self._guard("batch_map"):
+            self._refresh_ens_map()
         self._sync_basemap()
         self._sync_visuals()
         dpg.render_dearpygui_frame()

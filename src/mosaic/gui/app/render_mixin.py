@@ -1,5 +1,6 @@
 """Light rendering: the interface drawn cheaply for a software renderer."""
 import json
+from contextlib import contextmanager
 
 from mosaic.gui import render_mode as R
 from mosaic.perf import GUI as PERF_GUI
@@ -102,6 +103,46 @@ class RenderMixin:
             dpg.delete_item(self._workflow_backdrop_theme)
 
     # ── What a frame may skip ────────────────────────────────────────────────
+
+    @contextmanager
+    def _guard(self, name: str):
+        """Run one per-frame chart or panel updater so that it cannot take
+        the app down.
+
+        An exception is logged once per updater, with its traceback in the
+        crash log folder, and the rest of that updater is skipped for the
+        frame. Later failures of the same updater are only counted. The
+        frame, the other updaters and the run thread all carry on. Interface
+        thread only: the search has its own handling, and an error there
+        must end the run rather than be skipped.
+        """
+        try:
+            yield
+        except Exception as exc:
+            if self._updater_strict:
+                raise
+            self._updater_failed(name, exc)
+
+    def _updater_failed(self, name: str, exc: Exception) -> None:
+        seen = self._updater_errors.get(name, 0)
+        self._updater_errors[name] = seen + 1
+        if seen:
+            return
+        try:
+            from mosaic.crash import write_crash_log
+            path = write_crash_log(exc, context={
+                "phase": "interface updater",
+                "updater": name,
+                "iteration": self.state.current_iteration,
+                "note": "the run was not stopped; this view is skipped "
+                        "while it fails",
+            })
+            log.error("The %s view failed to update (%s: %s). It is skipped "
+                      "while it fails; the run continues. Log: %s",
+                      name, type(exc).__name__, exc, path, exc_info=exc)
+        except Exception:
+            # Reporting a failure must not become one.
+            log.debug("could not report a failed updater", exc_info=True)
 
     def _panel_live(self, tag: str) -> bool:
         """Should this window's charts and tables be updated this frame?

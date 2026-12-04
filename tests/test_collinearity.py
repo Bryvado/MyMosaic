@@ -404,8 +404,13 @@ def test_a_reweight_closes_the_epoch_early(runner, tmp_path, monkeypatch):
     assert not thread.is_alive()
     assert state.status is not AlgorithmStatus.ERROR, state.error_message
 
+    # The reweight switched a score on, so the term list changed and the log
+    # continues in a second file with the new header.
     logs = sorted((tmp_path / "output" / "run_logs").glob("*_collinearity.csv"))
-    with logs[-1].open(newline="", encoding="utf-8") as f:
+    assert len(logs) == 2
+    with logs[1].open(newline="", encoding="utf-8") as f:
+        assert "pop_deviation_weight" in next(csv.reader(f))
+    with logs[0].open(newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     # The first row ends well before the epoch length, at the reweight, and
     # the next epoch starts there rather than at a multiple of 500.

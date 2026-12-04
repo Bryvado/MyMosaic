@@ -969,8 +969,10 @@ class AlgorithmRunner:
             # One observation per valid proposal, summarized per epoch: do the
             # scores the weights name move together, against each other, or
             # independently (see mosaic.collinearity). The terms are the ones
-            # with a weight now, and they are fixed for the run so the matrix
-            # and the CSV's columns stay one rectangle.
+            # with a weight now. They change only on a manual reweight that
+            # switches a score on or off, which rebuilds everything indexed
+            # by them (see `_reweight`); between reweights the matrix and the
+            # CSV's columns are one rectangle.
             _terms = tuple(term.key for term in plan_terms(current_ps,
                                                            base_config))
             _reads = readers(_terms)
@@ -1227,6 +1229,7 @@ class AlgorithmRunner:
                 nonlocal base_config, steer_config, _skw, compactness_cache
                 nonlocal current_ps, _current_pen, _current_base, _start_pen
                 nonlocal base, _epoch_values, _best_V
+                nonlocal _terms, _reads, delta_log, epoch_csv
                 old_total = current_ps.total
 
                 # 0. The epoch so far was gathered under the old weights; it
@@ -1244,6 +1247,39 @@ class AlgorithmRunner:
                 current_ps = score_plan(cut_edge_indices, new_config,
                                         assignment=assignment, **_skw)
                 breakdown = _build_score_breakdown(current_ps, new_config)
+                # The run's terms are the scores with a weight *now*. A score
+                # switched off (or folded into Compactness) leaves the list,
+                # and one switched on joins it: everything below that is
+                # indexed by term -- the penalty vector, the starting
+                # penalties, the epoch log, a re-anchor's weights -- is
+                # rebuilt on the new list, so none of them can name a score
+                # the configuration no longer has or miss one it gained.
+                _new_terms = tuple(term.key for term in plan_terms(
+                    current_ps, new_config))
+                if _new_terms != _terms:
+                    log.info("Scores in play changed at iteration %d: %s",
+                             iteration,
+                             "; ".join(filter(None, (
+                                 "off: " + ", ".join(
+                                     t for t in _terms if t not in _new_terms)
+                                 if set(_terms) - set(_new_terms) else "",
+                                 "on: " + ", ".join(
+                                     t for t in _new_terms if t not in _terms)
+                                 if set(_new_terms) - set(_terms) else ""))))
+                    _terms = _new_terms
+                    _reads = readers(_terms)
+                    _epoch = delta_log.epoch
+                    delta_log = CL.DeltaLog(_terms, _epoch)
+                    delta_log.start = iteration
+                    # The epoch file is a rectangle with one term list for a
+                    # header, so a new list starts a new file beside it.
+                    epoch_csv.close()
+                    epoch_csv = self._open_epoch_csv(
+                        _terms,
+                        f"{_stamp}_r{self.state.reweight_count + 1}")
+                    if epoch_csv.path:
+                        log.info("Collinearity log continues in %s",
+                                 epoch_csv.path)
                 _current_pen = np.array(
                     penalties(current_ps, new_config, _reads),
                     dtype=np.float64)
@@ -1251,15 +1287,6 @@ class AlgorithmRunner:
                 _start_pen = dict(zip(_terms, _current_pen.tolist(),
                                       strict=True))
                 base = term_weights(new_config)
-                # A score switched on mid-run has no column in a log whose
-                # rectangle was fixed at run start. Say so once rather than
-                # let the log read as complete.
-                _added = [term.key for term in plan_terms(current_ps, new_config)
-                          if term.key not in _terms]
-                if _added:
-                    log.info("Collinearity log does not cover %s: the log's "
-                             "terms are fixed at run start.",
-                             ", ".join(_added))
 
                 # 3. The best plan, in the new units too. The two totals are
                 #    only comparable once both have been re-scored, and the

@@ -66,6 +66,9 @@ def app(display, tmp_path_factory):
     os.environ[ENV_VAR] = "0"
     application = MosaicApp()
     application.setup()
+    # A chart that fails to update is skipped in a real session; here it has
+    # to fail the test that drew it.
+    application._updater_strict = True
     # Keep the tests out of the user's recent files and saved settings.
     application._push_recent_shapefile = lambda *args, **kwargs: None
     application._save_place_unit = lambda: None

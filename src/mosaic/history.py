@@ -171,7 +171,11 @@ class RunHistory:
         that was never recorded is all NaN. With `with_tail` the newest
         iteration is appended when it is not already the last point."""
         n = self.n
-        names = list(names)
+        # Each series once: a caller may ask for the same one twice (the
+        # Comet Plot with one measure on both axes), and the tail below is
+        # appended per name, so a repeat used to leave that series a point
+        # longer than the iterations it is aligned to.
+        names = list(dict.fromkeys(names))
         if self._iters is None or n == 0:
             iters = _EMPTY_I
         else:
