@@ -3,7 +3,8 @@ Shapefile column-picker popup.
 
 Shown after the shapefile is read but before the graph is built.
 The user selects which column is Population, which is the Precinct ID,
-an optional County column, and any number of DEM/GOP election pairs.
+an optional County column, and up to two DEM/GOP election pairs (each with
+a Year, required when there are two).
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import dearpygui.dearpygui as dpg
 
 from mosaic.gui.theme import ThemeManager
 from mosaic.io.inspect import ShapefileConfig, ShapefileInspection
+from mosaic.io.validate import MAX_ELECTIONS
 
 log = logging.getLogger("mosaic")
 
@@ -165,7 +167,8 @@ class ShapefileDialog:
                     callback=self._on_add_election,
                     width=130,
                 )
-                self.theme.text("  (one election supported)", "disabled")
+                self.theme.text(
+                    "  (up to two; add a second for trend scoring)", "disabled")
 
             dpg.add_separator()
 
@@ -395,16 +398,17 @@ class ShapefileDialog:
     def _on_add_election(self) -> None:
         if self._inspection is None or self._inspection.gdf is None:
             return
-        if self._election_active:
-            return  # only one election supported
+        if len(self._election_active) >= MAX_ELECTIONS:
+            return
 
         i = self._election_next_id
         self._election_next_id += 1
         self._election_active.append(i)
 
-        if len(self._election_active) == 1:
-            dpg.configure_item("shp_no_elections_text", show=False)
-            dpg.configure_item("shp_add_election_btn", enabled=False)
+        dpg.configure_item("shp_no_elections_text", show=False)
+        dpg.configure_item(
+            "shp_add_election_btn",
+            enabled=len(self._election_active) < MAX_ELECTIONS)
 
         cols = self._inspection.columns
         row_tag = f"shp_elec_{i}_row"
@@ -421,20 +425,31 @@ class ShapefileDialog:
         dpg.add_combo(
             tag=f"shp_elec_{i}_dem",
             items=cols, default_value="",
-            width=165, parent=hrow_tag,
+            width=118, parent=hrow_tag,
             callback=self._on_election_change,
             user_data=i,
         )
         self.theme.track(
-            dpg.add_text("  GOP:", parent=hrow_tag),
+            dpg.add_text(" GOP:", parent=hrow_tag),
             "gop",
         )
         dpg.add_combo(
             tag=f"shp_elec_{i}_gop",
             items=cols, default_value="",
-            width=165, parent=hrow_tag,
+            width=118, parent=hrow_tag,
             callback=self._on_election_change,
             user_data=i,
+        )
+        self.theme.track(
+            dpg.add_text(" Year:", parent=hrow_tag),
+            "secondary",
+        )
+        # Text, not an integer box: blank has to mean "not given", which is
+        # fine for one election and an error for two.
+        dpg.add_input_text(
+            tag=f"shp_elec_{i}_year",
+            default_value="", hint="e.g. 2024", decimal=True, no_spaces=True,
+            width=62, parent=hrow_tag,
         )
         dpg.add_button(
             label="Remove",
@@ -457,7 +472,9 @@ class ShapefileDialog:
             self._election_active.remove(i)
         if not self._election_active:
             dpg.configure_item("shp_no_elections_text", show=True)
-            dpg.configure_item("shp_add_election_btn", enabled=True)
+        dpg.configure_item(
+            "shp_add_election_btn",
+            enabled=len(self._election_active) < MAX_ELECTIONS)
 
     def _on_election_change(self, sender, app_data, user_data) -> None:
         i = user_data
@@ -495,6 +512,26 @@ class ShapefileDialog:
             if dem and gop:
                 out.append((dem, gop))
         return out
+
+    def _election_year(self, i: int) -> Optional[int]:
+        """The year typed in row ``i``; None when blank or not a whole number."""
+        text = str(dpg.get_value(f"shp_elec_{i}_year") or "").strip()
+        try:
+            return int(text) if text else None
+        except ValueError:
+            return None
+
+    def _election_rows(self) -> list[tuple[str, str, Optional[int]]]:
+        """Every election row as (dem, gop, year), complete or not."""
+        return [(dpg.get_value(f"shp_elec_{i}_dem") or "",
+                 dpg.get_value(f"shp_elec_{i}_gop") or "",
+                 self._election_year(i))
+                for i in self._election_active]
+
+    def _election_years(self) -> list[Optional[int]]:
+        """Years parallel to ``_election_pairs()``; empty when none is given."""
+        years = [year for dem, gop, year in self._election_rows() if dem and gop]
+        return years if any(y is not None for y in years) else []
 
     def _on_demo_change(self, sender, app_data) -> None:
         sel = self._demographics_selection()
@@ -561,6 +598,7 @@ class ShapefileDialog:
             id_col=id_col,
             county_col=county_col,
             elections=self._election_pairs(),
+            election_years=self._election_years(),
             demographics=(self._demographics_selection() or None),
         )
 
@@ -577,6 +615,15 @@ class ShapefileDialog:
         if not config.id_col:
             self._set_confirm_err("Please select a Precinct ID column.")
             return
+        # A single half-filled row is ignored, as it always was; rules about
+        # the rows as a set (both columns, a year each) start at two.
+        rows = self._election_rows()
+        if len(rows) >= 2:
+            from mosaic.io.validate import check_elections
+            election_issues = check_elections(rows)
+            if election_issues:
+                self._set_confirm_err(election_issues[0])
+                return
         # Demographics: all-none is fine (scores just unavailable); a partial
         # selection is not -- require Total + at least one race, or clear it.
         if config.demographics:

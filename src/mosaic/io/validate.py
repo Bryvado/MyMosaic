@@ -15,7 +15,7 @@ No file-logging side effects; the message strings themselves carry the detail.
 
 from __future__ import annotations
 
-from typing import Iterable
+from typing import Iterable, Sequence
 
 import networkx as nx
 
@@ -123,6 +123,39 @@ def check_columns(
                 f"value(s); county-splits scoring would be meaningless."
             )
 
+    return issues
+
+
+MAX_ELECTIONS = 2
+_YEAR_RANGE = (1900, 2200)
+
+
+def check_elections(
+    rows: Sequence[tuple[str, str, int | None]],
+) -> list[str]:
+    """Checks on the election rows as a set: ``(dem_col, gop_col, year)``.
+
+    One election needs nothing more than its two columns. Two need a year
+    each, and different years, because the later one is the newer election.
+    """
+    issues: list[str] = []
+    if len(rows) > MAX_ELECTIONS:
+        issues.append(f"At most {MAX_ELECTIONS} elections are supported.")
+    for n, (dem_col, gop_col, _year) in enumerate(rows, 1):
+        if not dem_col or not gop_col:
+            issues.append(f"Election {n} needs both a DEM and a GOP column.")
+    if len(rows) >= 2:
+        years = [year for _, _, year in rows]
+        if any(year is None for year in years):
+            issues.append("Enter a year for each election: with two loaded, "
+                          "the later year is the newer election.")
+        elif any(not _YEAR_RANGE[0] <= int(y) <= _YEAR_RANGE[1] for y in years):
+            issues.append("Election years must be four-digit years.")
+        elif len(set(int(y) for y in years)) != len(years):
+            issues.append("The two elections need different years.")
+        pairs = [(d, g) for d, g, _ in rows]
+        if len(set(pairs)) != len(pairs):
+            issues.append("The two elections use the same columns.")
     return issues
 
 

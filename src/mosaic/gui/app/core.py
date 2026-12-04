@@ -47,6 +47,7 @@ from .runner_mixin import RunnerMixin
 from .scores_mixin import ScoresMixin
 from .setup_mixin import SetupMixin
 from .toggles_mixin import TogglesMixin
+from .trend_mixin import TrendMixin
 from .updates_mixin import UpdatesMixin
 from .visuals_mixin import VisualsMixin
 
@@ -63,6 +64,7 @@ _APP_MIXINS = (
     PhaseMixin,
     UpdatesMixin,
     TogglesMixin,
+    TrendMixin,
     MapMixin,
     IOMixin,
     RunnerMixin,
@@ -200,6 +202,7 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
 
         # Track what data the current shapefile has
         self._has_elections: bool = False
+        self._init_trend_state()
 
         # Fine Tune: a "continue-refining" mode that reseeds each run from the
         # current on-screen map (mutually exclusive with Start from Plan). _saved holds

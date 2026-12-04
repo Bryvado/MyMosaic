@@ -272,6 +272,10 @@ class GoalsMixin:
         if cfg is not None:
             cols = (cfg.pop_col, cfg.id_col, cfg.county_col,
                     tuple(tuple(e) for e in (cfg.elections or ())),
+                    # Years only when given, so a one-election map's key
+                    # is the one it has always had.
+                    *((tuple(cfg.election_years),)
+                      if getattr(cfg, "election_years", None) else ()),
                     tuple(sorted((getattr(cfg, "demographics", None) or {}).items())))
         return (path, mtime, int(dpg.get_value(self._num_districts)),
                 round(dpg.get_value(self._tolerance) / 100.0, 6), cols)

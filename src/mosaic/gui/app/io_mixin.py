@@ -782,9 +782,7 @@ class IOMixin:
         # Pass election votes (if loaded) so the reference's per-district
         # partisan shares are cached for the "only districts that party wins"
         # restriction. Votes are in gdf row order, matching the reference.
-        _dem = _gop = None
-        if self.runner.election_arrays:
-            _dem, _gop = self.runner.election_arrays[0]
+        _dem, _gop = self.runner.primary_election()
         try:
             data = precompute_alignment_data(
                 path, gdf=self.runner.gdf,

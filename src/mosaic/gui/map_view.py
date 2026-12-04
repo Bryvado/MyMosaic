@@ -333,6 +333,9 @@ class MapView:
         self._county_array: Optional[np.ndarray] = None
         self._dem_votes: Optional[np.ndarray] = None
         self._gop_votes: Optional[np.ndarray] = None
+        # With two elections: a TrendData (mosaic.scoring.trend) makes both
+        # results fills show the projected share instead of _dem/_gop_votes'.
+        self.partisan_trend = None
         self._vap: Optional[dict] = None
         self._pp_data = None
         self._reock_data = None
@@ -552,10 +555,14 @@ class MapView:
     def _build_partisan_lut(self) -> np.ndarray:
         """Per-precinct RGBA LUT using the partisan palette."""
         n = self._n_precincts
-        dem = self._dem_votes.astype(np.float64)
-        gop = self._gop_votes.astype(np.float64)
-        total = dem + gop
-        shares = np.divide(dem, total, out=np.full(len(dem), 0.5), where=total > 0)
+        if self.partisan_trend is not None:
+            from mosaic.scoring.trend import precinct_projection
+            shares = precinct_projection(self.partisan_trend)
+        else:
+            dem = self._dem_votes.astype(np.float64)
+            gop = self._gop_votes.astype(np.float64)
+            total = dem + gop
+            shares = np.divide(dem, total, out=np.full(len(dem), 0.5), where=total > 0)
         shares_clamped = np.clip(shares, 0.0, 1.0)
         idx = np.searchsorted(_PARTISAN_BREAKS, shares_clamped, side="right") - 1
         idx = np.clip(idx, 0, len(_PARTISAN_RGBA) - 1)
@@ -577,6 +584,10 @@ class MapView:
                             minlength=n_districts)
         total_d = dem_d + gop_d
         shares_d = np.divide(dem_d, total_d, out=np.full(len(dem_d), 0.5), where=total_d > 0)
+        if self.partisan_trend is not None:
+            from mosaic.scoring.trend import district_trend
+            shares_d = district_trend(
+                assignment, n_districts, self.partisan_trend)["share_projected"]
         idx_d = np.searchsorted(_PARTISAN_BREAKS, np.clip(shares_d, 0.0, 1.0),
                                 side="right") - 1
         idx_d = np.clip(idx_d, 0, len(_PARTISAN_RGBA) - 1)
@@ -768,6 +779,7 @@ class MapView:
         self._county_array = None
         self._dem_votes = None
         self._gop_votes = None
+        self.partisan_trend = None
         self._vap = None
         self._pp_data = None
         self._reock_data = None

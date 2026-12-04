@@ -340,6 +340,7 @@ class RunnerMixin:
                                         else 0.0),
             election_win_prob_at_55=dpg.get_value(self._win_prob),
             election_swing_sigma=dpg.get_value(self._swing_sigma),
+            **self._trend_settings(),
             weight_hinge=(dpg.get_value(self._w_hinge)
                           if dpg.get_value(self._hinge_enabled) else 0.0),
             hinge_threshold=max(1, min(dpg.get_value(self._hinge_threshold), n_dist_run)),
@@ -677,9 +678,7 @@ class RunnerMixin:
         from mosaic.renumber import infer_label_map_from_reference
 
         focus = self.state.score_config.alignment_party_focus
-        dem = gop = None
-        if self.runner.election_arrays:
-            dem, gop = self.runner.election_arrays[0]
+        dem, gop = self.runner.primary_election()
         if focus == "rep" and gop is not None:
             weights = np.asarray(gop, dtype=np.float64)
         elif focus == "dem" and dem is not None:
