@@ -407,6 +407,8 @@ class EnsembleMixin:
                                    if s.reanchor_mode != "off" else None),
                 "reanchor_damping": (s.reanchor_damping
                                      if s.reanchor_mode != "off" else None),
+                "county_rule": (dict(vars(s.county_rule))
+                                if s.county_rule.enabled else None),
                 "hot_start": hot_name or None,
                 "locked_districts": [d + 1 for d in s.hot_start_locked_districts],
             },

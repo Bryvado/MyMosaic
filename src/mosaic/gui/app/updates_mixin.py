@@ -1219,6 +1219,9 @@ class UpdatesMixin:
         # District Info table — per-district metrics for the current plan
         self._update_district_info_table()
 
+        # Texas House county rule: status line and the County Rule view
+        self._update_county_rule()
+
         # Phase plot (metric-vs-metric trajectory); no-op unless its panel is open
         self._update_phase_plot()
 
@@ -1497,6 +1500,7 @@ class UpdatesMixin:
         if not has_county and dpg.is_item_shown("panel_county_splits"):
             dpg.set_value(self._panel_cs_item, False)
             dpg.configure_item("panel_county_splits", show=False)
+        self._sync_county_rule_available(has_county)
 
         # Map-fill availability relabels combo entries and clears a selection
         # whose required data is absent.

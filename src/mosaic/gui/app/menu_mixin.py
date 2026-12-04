@@ -367,6 +367,11 @@ class MenuMixin:
         ("reanchor", "gamma", "_reanchor_gamma"),
         ("reanchor", "clamp", "_reanchor_clamp"),
         ("reanchor", "damping", "_reanchor_damping"),
+        ("county_rule", "enabled", "_rule_enabled"),
+        ("county_rule", "ramp_start_pct", "_rule_ramp"),
+        ("county_rule", "lock_pct", "_rule_lock"),
+        ("county_rule", "start_weight", "_rule_weight_start"),
+        ("county_rule", "end_weight", "_rule_weight_end"),
     )
 
     # The one preset value that is a word rather than a number.
@@ -455,6 +460,7 @@ class MenuMixin:
         dpg.set_value(self._reanchor_mode,
                       self._REANCHOR_LABELS[p["reanchor"]["mode"]])
         self._on_reanchor_mode()
+        self._on_county_rule_toggle()
         self._preset_set(self._pop_dev_harbor,
                          p["pop_deviation"]["safe_harbor"] * 100.0)
         self._sync_harbor_people()

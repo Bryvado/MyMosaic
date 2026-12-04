@@ -153,6 +153,7 @@ class SetupMixin:
         self._build_majority_panel()
         self._build_hinge_panel()
         self._build_district_info_panel()
+        self._build_county_rule_panel()
         self._build_phase_panel()
         self._build_visual_panels()
 
@@ -324,6 +325,10 @@ class SetupMixin:
                     self._panel_cs_item = dpg.add_menu_item(
                         label="Classic Splitting", check=True, default_value=False,
                         callback=self._on_panel_cs_toggle,
+                    )
+                    self._panel_rule_item = dpg.add_menu_item(
+                        label="County Rule", check=True, default_value=False,
+                        callback=self._on_panel_rule_toggle,
                     )
                     self._panel_popdev_item = dpg.add_menu_item(
                         label="Population Deviation", check=True, default_value=False,
@@ -743,6 +748,9 @@ class SetupMixin:
             self._acc_txt = dpg.add_text("Entropy: --")
             self._succ_txt = dpg.add_text("Accepted steps: --")
             self._flip_txt = dpg.add_text("Flip rate: 0.0%")
+            # Texas House county rule: phase, violations, cap. Shown only
+            # for a run that uses it.
+            self._rule_txt = dpg.add_text("", show=False, wrap=330)
             dpg.add_separator()
             # Chart history is bounded (mosaic.history), so this should level
             # off however long the run is.

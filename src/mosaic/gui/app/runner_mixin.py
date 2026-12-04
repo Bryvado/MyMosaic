@@ -180,6 +180,8 @@ class RunnerMixin:
         "_launch_watch_iter",
         "_reanchor_mode", "_reanchor_gamma", "_reanchor_clamp",
         "_reanchor_damping",
+        "_rule_enabled", "_rule_ramp", "_rule_lock", "_rule_weight_start",
+        "_rule_weight_end",
     )
 
     def _live_run_active(self) -> bool:
@@ -471,6 +473,7 @@ class RunnerMixin:
             reanchor_gamma=dpg.get_value(self._reanchor_gamma),
             reanchor_clamp=dpg.get_value(self._reanchor_clamp),
             reanchor_damping=dpg.get_value(self._reanchor_damping),
+            county_rule=self._county_rule_config(),
         )
         return True
 
