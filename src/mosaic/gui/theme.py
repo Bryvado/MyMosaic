@@ -25,7 +25,7 @@ Usage
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Optional
 
@@ -424,8 +424,34 @@ def _add_style_entries(p: Palette) -> None:
     dpg.add_theme_style(dpg.mvStyleVar_PopupBorderSize, s.popup_border_size)
 
 
-def _build_global_theme(p: Palette) -> int:
-    """Build a DPG global theme tag from a palette."""
+def light_palette(p: Palette) -> Palette:
+    """The palette as light rendering draws it: square corners and no
+    translucent colours. Layout tokens (padding, spacing, borders) are kept,
+    so nothing moves when the mode changes."""
+    flat = replace(p.spacing, frame_rounding=0.0, child_rounding=0.0,
+                   popup_rounding=0.0, window_rounding=0.0, grab_rounding=0.0,
+                   tab_rounding=0.0, scrollbar_rounding=0.0)
+    opaque = {}
+    for f in fields(p):
+        value = getattr(p, f.name)
+        if (isinstance(value, tuple) and len(value) == 4
+                and all(isinstance(v, int) for v in value) and value[3] != 255):
+            opaque[f.name] = (*value[:3], 255)
+    return replace(p, spacing=flat, **opaque)
+
+
+def _build_global_theme(p: Palette, light: bool = False) -> int:
+    """Build a DPG global theme tag from a palette.
+
+    ``light`` builds the light-rendering variant: see ``light_palette``, plus
+    no dimming layer behind a modal dialog. That layer is a translucent
+    rectangle the size of the window, repainted every frame the dialog is
+    open, which a software renderer pays for in full.
+    """
+    modal_dim = MODAL_DIM
+    if light:
+        p = light_palette(p)
+        modal_dim = (0, 0, 0, 0)        # alpha 0: Dear ImGui skips the draw
     with dpg.theme() as theme_tag:
         # ── Default component (applies to most widgets, incl. combo arrows) ───
         # NOTE: button colors live here (NOT in a mvButton sub-component) so
@@ -434,7 +460,7 @@ def _build_global_theme(p: Palette) -> int:
         # override for specific buttons.
         with dpg.theme_component(dpg.mvAll):
             # Surfaces
-            dpg.add_theme_color(dpg.mvThemeCol_ModalWindowDimBg, MODAL_DIM)
+            dpg.add_theme_color(dpg.mvThemeCol_ModalWindowDimBg, modal_dim)
             dpg.add_theme_color(dpg.mvThemeCol_WindowBg, p.window_bg)
             dpg.add_theme_color(dpg.mvThemeCol_ChildBg, p.child_bg)
             dpg.add_theme_color(dpg.mvThemeCol_PopupBg, p.popup_bg)
@@ -542,7 +568,13 @@ class ThemeManager:
 
     def __init__(self, initial: str = "dark"):
         self.palette: Palette = PALETTES[initial]
+        # Light rendering (mosaic.gui.render_mode): a second global theme per
+        # palette, and one theme that stops the main window painting its
+        # backgrounds. RenderMixin decides when they are bound.
+        self.light_rendering: bool = False
         self._global_themes: dict[str, int] = {}
+        self._light_themes: dict[str, int] = {}
+        self._flat_window_themes: dict[str, int] = {}
         self._nudge_themes: dict[str, int] = {}      # palette name -> theme tag
         self._antinudge_themes: dict[str, int] = {}
         # palette name -> body font tag (0 = DPG default)
@@ -558,10 +590,23 @@ class ThemeManager:
         dpg.add_font_registry()
         for name, p in PALETTES.items():
             self._global_themes[name] = _build_global_theme(p)
+            self._light_themes[name] = _build_global_theme(p, light=True)
             self._nudge_themes[name] = _build_nudge_theme(p, nudge=True)
             self._antinudge_themes[name] = _build_nudge_theme(p, nudge=False)
             self._body_fonts[name] = self._register_font(p.typography)
-
+            # Bound to the main window in light rendering: the window is
+            # filled once, in the colour its columns would have been, and the
+            # columns and scroll areas inside it paint no fill of their own.
+            # Alpha 0 is not a blend; Dear ImGui does not submit a background
+            # whose alpha is 0. That is one window-sized layer fewer for the
+            # renderer to touch every frame. (Clearing the viewport to the
+            # colour would save the window's fill too, but Dear PyGui 2.3
+            # ignores the viewport clear colour on Linux: it stays black.)
+            with dpg.theme() as flat:
+                with dpg.theme_component(dpg.mvAll):
+                    dpg.add_theme_color(dpg.mvThemeCol_WindowBg, p.child_bg)
+                    dpg.add_theme_color(dpg.mvThemeCol_ChildBg, (0, 0, 0, 0))
+            self._flat_window_themes[name] = flat
     def value_font(self) -> int:
         """Font tag for the `title` type style, used by big-number readouts.
 
@@ -592,6 +637,11 @@ class ThemeManager:
 
     def color(self, token: str) -> Color:
         return getattr(self.palette, token)
+
+    @property
+    def flat_window_theme(self) -> int:
+        """The main window's theme in light rendering, for this palette."""
+        return self._flat_window_themes[self.palette.name]
 
     @property
     def nudge_theme(self) -> int:
@@ -632,7 +682,8 @@ class ThemeManager:
         if name not in PALETTES:
             return
         self.palette = PALETTES[name]
-        dpg.bind_theme(self._global_themes[name])
+        themes = self._light_themes if self.light_rendering else self._global_themes
+        dpg.bind_theme(themes[name])
         # Bind font (0 = DPG bitmap default).  DPG accepts 0 to reset to default.
         try:
             dpg.bind_font(self._body_fonts.get(name, 0))

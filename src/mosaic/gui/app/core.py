@@ -42,6 +42,7 @@ from .menu_mixin import MenuMixin
 from .panels_mixin import PanelsMixin
 from .phase_mixin import PhaseMixin
 from .popups_mixin import PopupsMixin
+from .render_mixin import RenderMixin
 from .runner_mixin import RunnerMixin
 from .scores_mixin import ScoresMixin
 from .setup_mixin import SetupMixin
@@ -71,6 +72,7 @@ _APP_MIXINS = (
     EnsembleViewsMixin,
     EnsembleRosterMixin,
     EnsembleMapMixin,
+    RenderMixin,
 )
 
 try:
@@ -165,6 +167,7 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         self._init_map_navigation()
         self._init_basemap()
         self._init_visuals()
+        self._init_render_mode()
 
         # Plot appearance toggle (app-local)
         self._limit_plots: int | str = ""   # DPG checkbox tag, set during setup
@@ -424,6 +427,8 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         same code a real session runs, not a copy of it.
         """
         _frame_start = time.perf_counter()
+        if self._render_mode_pending:
+            self._detect_render_mode()
         while True:
             try:
                 request = self._session_requests.get_nowait()

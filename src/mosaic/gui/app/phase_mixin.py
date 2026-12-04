@@ -275,7 +275,7 @@ class PhaseMixin:
     def _update_phase_plot(self) -> None:
         """Redraw the phase trajectory. Free when hidden; bounded to _PHASE_HEAD
         full-res recent points plus a strided tail (<= _PHASE_BUDGET)."""
-        if not dpg.is_item_shown("panel_phase"):
+        if not self._panel_live("panel_phase"):
             return
         self._phase_sync_available_metrics()
         # An axis pointed at a weighted-off score has no data (score_plan skips

@@ -190,7 +190,7 @@ class UpdatesMixin:
         only when the district count changes; otherwise we just rewrite
         cell values via set_value so column widths stay stable.
         """
-        if not dpg.is_item_shown("panel_district_info"):
+        if not self._panel_live("panel_district_info"):
             return
         if self.runner is None or self.runner.populations is None:
             dpg.configure_item("district_info_empty_lbl", show=True)
@@ -786,16 +786,16 @@ class UpdatesMixin:
                 dpg.set_value(ceiling_series, [[], []])
             dpg.set_axis_limits(y_axis, 0.0, hi + max(1.0, hi * 0.05))
 
-        if dpg.is_item_shown("panel_score"):
+        if self._panel_live("panel_score"):
             _render(self._buf_score, "score_series", "score_x", "score_y")
-        if dpg.is_item_shown("panel_entropy"):
+        if self._panel_live("panel_entropy"):
             _render(self._buf_acc,   "acc_series",   "acc_x",   "acc_y")
 
-        if dpg.is_item_shown("panel_temperature"):
+        if self._panel_live("panel_temperature"):
             _render(self._buf_temp, "panel_temp_series", "panel_temp_x", "panel_temp_y")
 
         cs_on = dpg.get_value(self._cs_enabled)
-        if dpg.is_item_shown("panel_county_splits"):
+        if self._panel_live("panel_county_splits"):
             dpg.configure_item("cs_charts_grp",   show=cs_on)
             self._set_chart_inactive("cs_inactive_lbl", not cs_on)
             if cs_on:
@@ -804,38 +804,38 @@ class UpdatesMixin:
 
         pp_on    = dpg.get_value(self._pp_enabled)
 
-        if dpg.is_item_shown("panel_mm"):
+        if self._panel_live("panel_mm"):
             dpg.configure_item("mm_plot_grp",     show=self._has_elections)
             self._set_chart_inactive("mm_inactive_lbl", not self._has_elections)
             if self._has_elections:
                 _render(self._buf_mm, "mm_series", "mm_x", "mm_y")
-        if dpg.is_item_shown("panel_eg"):
+        if self._panel_live("panel_eg"):
             dpg.configure_item("eg_plot_grp",     show=self._has_elections)
             self._set_chart_inactive("eg_inactive_lbl", not self._has_elections)
             if self._has_elections:
                 _render(self._buf_eg, "eg_series", "eg_x", "eg_y")
-        if dpg.is_item_shown("panel_pb"):
+        if self._panel_live("panel_pb"):
             dpg.configure_item("pb_plot_grp",     show=self._has_elections)
             self._set_chart_inactive("pb_inactive_lbl", not self._has_elections)
             if self._has_elections:
                 _render(self._buf_pb, "pb_series", "pb_x", "pb_y")
-        if dpg.is_item_shown("panel_pg"):
+        if self._panel_live("panel_pg"):
             dpg.configure_item("pg_plot_grp",     show=self._has_elections)
             self._set_chart_inactive("pg_inactive_lbl", not self._has_elections)
             if self._has_elections:
                 _render(self._buf_pg, "pg_series", "pg_x", "pg_y", fit_y=False)
-        if dpg.is_item_shown("panel_dem_seats"):
+        if self._panel_live("panel_dem_seats"):
             dpg.configure_item("seats_plot_grp",     show=self._has_elections)
             self._set_chart_inactive("seats_inactive_lbl", not self._has_elections)
             if self._has_elections:
                 _render(self._buf_seats, "seats_series", "seats_x", "seats_y")
-        if dpg.is_item_shown("panel_majority"):
+        if self._panel_live("panel_majority"):
             dpg.configure_item("majority_plot_grp",     show=self._has_elections)
             self._set_chart_inactive("majority_inactive_lbl", not self._has_elections)
             if self._has_elections:
                 _render(self._buf_maj_dem, "maj_dem_series", "maj_x", "maj_y", fit_y=False)
                 _render(self._buf_maj_rep, "maj_rep_series", "maj_x", "maj_y", fit_y=False)
-        if dpg.is_item_shown("panel_hinge"):
+        if self._panel_live("panel_hinge"):
             # Hinge needs election data AND an established threshold (the Hinge
             # score enabled); otherwise it charts against a stale default.
             hinge_active = self._has_elections and dpg.get_value(self._hinge_enabled)
@@ -849,18 +849,18 @@ class UpdatesMixin:
                     else "Enable the Hinge score to set a threshold for this panel.")
             if hinge_active:
                 _render(self._buf_hinge, "hinge_series", "hinge_x", "hinge_y", fit_y=False)
-        if dpg.is_item_shown("panel_pp"):
+        if self._panel_live("panel_pp"):
             dpg.configure_item("pp_plot_grp",     show=pp_on)
             self._set_chart_inactive("pp_inactive_lbl", not pp_on)
             if pp_on:
                 _render(self._buf_pp, "pp_series", "pp_x", "pp_y")
-        if dpg.is_item_shown("panel_reock"):
+        if self._panel_live("panel_reock"):
             reock_on = dpg.get_value(self._reock_enabled)
             dpg.configure_item("reock_plot_grp",     show=reock_on)
             self._set_chart_inactive("reock_inactive_lbl", not reock_on)
             if reock_on:
                 _render(self._buf_reock, "reock_series", "reock_x", "reock_y")
-        if dpg.is_item_shown("panel_representation"):
+        if self._panel_live("panel_representation"):
             repr_on = dpg.get_value(self._representation_enabled)
             dpg.configure_item("representation_plot_grp",     show=repr_on)
             self._set_chart_inactive("representation_inactive_lbl", not repr_on)
@@ -956,7 +956,7 @@ class UpdatesMixin:
                         dpg.set_value(_item, _row[0])
                         self.theme.retoken(_item, _row[1])
                 dpg.configure_item(self._repr_counts_lbl, show=not _lines)
-        if dpg.is_item_shown("panel_minority_cohesion"):
+        if self._panel_live("panel_minority_cohesion"):
             mc_on = dpg.get_value(self._minority_cohesion_enabled)
             dpg.configure_item("minority_cohesion_plot_grp", show=mc_on)
             self._set_chart_inactive("minority_cohesion_inactive_lbl", not mc_on)
@@ -989,7 +989,7 @@ class UpdatesMixin:
                             "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
                     _render(self._buf_coh_asian,  "minority_cohesion_asian_series",
                             "minority_cohesion_x", "minority_cohesion_y", fit_y=False)
-        if dpg.is_item_shown("panel_community_congruence"):
+        if self._panel_live("panel_community_congruence"):
             cc_on = dpg.get_value(self._community_congruence_enabled)
             dpg.configure_item("community_congruence_plot_grp", show=cc_on)
             self._set_chart_inactive("community_congruence_inactive_lbl", not cc_on)
@@ -1027,13 +1027,13 @@ class UpdatesMixin:
                     _render(self._buf_cong_asian,  "community_congruence_asian_series",
                             "community_congruence_x", "community_congruence_y",
                             fit_y=False)
-        if dpg.is_item_shown("panel_hc"):
+        if self._panel_live("panel_hc"):
             hc_on = dpg.get_value(self._hc_enabled)
             dpg.configure_item("hc_plot_grp",     show=hc_on)
             self._set_chart_inactive("hc_inactive_lbl", not hc_on)
             if hc_on:
                 _render(self._buf_hc, "hc_series", "hc_x", "hc_y")
-        if dpg.is_item_shown("panel_hsplit"):
+        if self._panel_live("panel_hsplit"):
             hs_on = dpg.get_value(self._hsplit_enabled)
             dpg.configure_item("hsplit_plot_grp",     show=hs_on)
             self._set_chart_inactive("hsplit_inactive_lbl", not hs_on)
@@ -1052,18 +1052,18 @@ class UpdatesMixin:
                             fit_y=False)
                     hi = max(self._buf_hsplit.plot_data(limit)[1], default=0.0)
                     dpg.set_axis_limits("hsplit_y", 0.0, hi + max(0.01, hi * 0.05))
-        if dpg.is_item_shown("panel_hprop"):
+        if self._panel_live("panel_hprop"):
             dpg.configure_item("hprop_plot_grp",     show=self._has_elections)
             self._set_chart_inactive("hprop_inactive_lbl", not self._has_elections)
             if self._has_elections:
                 _render(self._buf_hprop, "hprop_series", "hprop_x", "hprop_y")
                 _render(self._buf_inversion, "hprop_inversion_series", "hprop_x", "hprop_y")
-        if dpg.is_item_shown("panel_hcmp"):
+        if self._panel_live("panel_hcmp"):
             dpg.configure_item("hcmp_plot_grp",     show=self._has_elections)
             self._set_chart_inactive("hcmp_inactive_lbl", not self._has_elections)
             if self._has_elections:
                 _render(self._buf_hcmp, "hcmp_series", "hcmp_x", "hcmp_y")
-        if dpg.is_item_shown("panel_popdev"):
+        if self._panel_live("panel_popdev"):
             # The ratchet records deviation each iteration (force_pop_components),
             # so the chart has real data even when the score weight is 0.
             popdev_on = (dpg.get_value(self._popdev_enabled)
@@ -1078,7 +1078,7 @@ class UpdatesMixin:
                 y_max = (float(np.nanmax(self._buf_popdev_max.ys))
                          if len(self._buf_popdev_max) else 1.0)
                 dpg.set_axis_limits("popdev_y", 0.0, max(y_max * 1.15, 2.0))
-        if dpg.is_item_shown("panel_alignment"):
+        if self._panel_live("panel_alignment"):
             align_on = (dpg.get_value(self._alignment_enabled)
                         and self.runner is not None
                         and self.runner.alignment_data is not None)
@@ -1095,13 +1095,13 @@ class UpdatesMixin:
                         "alignment_values_x", "alignment_value_y")
                 dpg.set_axis_limits("alignment_y", 0.0, 100.0)
                 dpg.set_axis_limits("alignment_value_y", 0.0, 100.0)
-        if dpg.is_item_shown("panel_cut_edges"):
+        if self._panel_live("panel_cut_edges"):
             _render(self._buf_cuts, "cuts_series", "cuts_x", "cuts_y")
 
         # Score Contributors panel — live bars grouped by goal. score_breakdown
         # holds raw weighted contributions; shares are derived here over every
         # contributor, so the goal shares on screen sum to 100.
-        if dpg.is_item_shown("panel_score_contrib"):
+        if self._panel_live("panel_score_contrib"):
             with self.state._lock:
                 bd = dict(self.state.score_breakdown)
                 report = self.state.collinearity
@@ -1128,7 +1128,7 @@ class UpdatesMixin:
                                            influence)
 
         # Partisanship panel — live bar chart from current assignment
-        if dpg.is_item_shown("panel_partisanship"):
+        if self._panel_live("panel_partisanship"):
             from mosaic.gui.map_view import _PARTISAN_BREAKS
             with self.state._lock:
                 _pa = (self.state.current_assignment.copy()
@@ -1160,7 +1160,7 @@ class UpdatesMixin:
                 dpg.set_axis_limits("partisan_y", 0.0, 100.0)
 
         # Win Chance panel — same layout, Y = P(D wins) via unified Gaussian model
-        if dpg.is_item_shown("panel_win_chance"):
+        if self._panel_live("panel_win_chance"):
             import math
 
             from mosaic.gui.map_view import _PARTISAN_BREAKS

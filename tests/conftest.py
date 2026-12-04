@@ -58,7 +58,12 @@ def app(display, tmp_path_factory):
     import dearpygui.dearpygui as dpg
 
     from mosaic.gui.app.core import MosaicApp
+    from mosaic.gui.render_mode import ENV_VAR
 
+    # Xvfb draws with a software renderer, which would switch light rendering
+    # on here and not on a developer's machine. Pin normal rendering so the
+    # suite draws the same everywhere; test_render_mode turns the mode on.
+    os.environ[ENV_VAR] = "0"
     application = MosaicApp()
     application.setup()
     # Keep the tests out of the user's recent files and saved settings.
@@ -66,6 +71,7 @@ def app(display, tmp_path_factory):
     application._save_place_unit = lambda: None
     application._save_map_style = lambda: None
     application._save_visuals = lambda: None
+    application._save_render_mode = lambda: None
     # ... and out of the user's configuration history, which the app would
     # otherwise write to on every Start and on close. Pointed somewhere
     # temporary before the first frame, so the "restore last session" offer

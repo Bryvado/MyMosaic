@@ -483,6 +483,7 @@ class MapMixin:
     def _on_theme_change(self):
         choice = dpg.get_value(self._theme_radio)
         self.theme.apply("dark" if choice == "Dark" else "light")
+        self._apply_render_mode()       # its window fill is a palette colour
         self._sync_map_bg_to_theme()
         self._sync_ref_lines_to_theme()
         self._sync_camera_icon_to_theme()

@@ -114,6 +114,7 @@ class SetupMixin:
         self._load_recent_presets()
         self._load_place_unit()
         self._load_map_style()
+        self._load_render_mode()
 
         self._build_population_popup()
         self._build_seed_popup()
@@ -258,6 +259,18 @@ class SetupMixin:
                         callback=self._on_theme_change,
                     )
                     dpg.add_separator()
+                    self._light_rendering_chk = dpg.add_checkbox(
+                        label="Light rendering",
+                        default_value=False,
+                        callback=self._on_light_rendering_toggle,
+                    )
+                    self._tooltip(
+                        self._light_rendering_chk,
+                        "Draw a plainer interface that costs less on a "
+                        "computer with no graphics card, such as a server "
+                        "reached by remote desktop. Turned on automatically "
+                        "when one is detected. This does not change the search.",
+                    )
                     self._limit_plots = dpg.add_checkbox(
                         label="Limit plots to last 10,000 iterations",
                         default_value=True,
