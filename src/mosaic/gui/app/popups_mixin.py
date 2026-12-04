@@ -460,6 +460,11 @@ class PopupsMixin:
             dpg.add_spacer(height=10)
             dpg.add_separator()
             dpg.add_spacer(height=6)
+            self._build_county_rule_group()
+
+            dpg.add_spacer(height=10)
+            dpg.add_separator()
+            dpg.add_spacer(height=6)
             self.theme.text("n=3 ReCom Mix", "heading")
             self._n3_pct = dpg.add_slider_int(
                 label="% of iterations",

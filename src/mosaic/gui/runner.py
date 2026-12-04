@@ -13,6 +13,7 @@ import networkx as nx
 import numpy as np
 
 from mosaic import collinearity as CL
+from mosaic import county_rule as CR
 from mosaic import perf as PF
 from mosaic import reanchor as RA
 from mosaic.graph import (
@@ -169,6 +170,7 @@ class AlgorithmRunner:
         self.populations: Optional[np.ndarray] = None
         self.county_array: Optional[np.ndarray] = None
         self.county_pops: Optional[np.ndarray] = None
+        self.county_names: Optional[list] = None    # by county index
         self.pp_data: Optional[PPData] = None
         self.reock_data: Optional[ReockData] = None
         self.opportunity_coords = None
@@ -279,8 +281,9 @@ class AlgorithmRunner:
             # County array
             if config.county_col and config.county_col in gdf.columns:
                 vals = gdf[config.county_col].values
-                _, ids = np.unique(vals, return_inverse=True)
+                names, ids = np.unique(vals, return_inverse=True)
                 self.county_array = ids.astype(np.int32)
+                self.county_names = [str(name) for name in names]
                 n_counties = int(ids.max()) + 1
                 self.county_pops = np.bincount(
                     self.county_array,
@@ -291,6 +294,7 @@ class AlgorithmRunner:
             else:
                 self.county_array = None
                 self.county_pops = None
+                self.county_names = None
 
             # Election arrays
             self.election_arrays = []
@@ -705,6 +709,7 @@ class AlgorithmRunner:
          flip_enabled, flip_midpoint,
          tolerance_ratchet_mode,
          reanchor_mode, reanchor_gamma, reanchor_clamp, reanchor_damping,
+         rule_config,
          hot_start_assignment, locked_districts) = self.state.get(
             "num_districts", "pop_tolerance", "max_iterations", "seed",
             "score_config", "annealing_config",
@@ -714,6 +719,7 @@ class AlgorithmRunner:
             "tolerance_ratchet_mode",
             "reanchor_mode", "reanchor_gamma", "reanchor_clamp",
             "reanchor_damping",
+            "county_rule",
             "hot_start_assignment",
             "hot_start_locked_districts",
         )
@@ -1019,6 +1025,89 @@ class AlgorithmRunner:
                 ann = None
                 log.info("Annealing disabled")
 
+            # ── Texas House county rule ──────────────────────────────────────
+            # Off -- the default -- `rule` is None and every use of it below
+            # is behind that one check, so the run draws the same random
+            # numbers and compares the same floats it always has.
+            rule = tally = None
+            _best_V = None
+            _rule_shown = None
+            if rule_config is not None and rule_config.enabled:
+                if self.county_array is None:
+                    log.warning("Texas House county rule needs a County "
+                                "column; running without it.")
+                else:
+                    tally = CR.RuleTally(self.county_array, self.populations,
+                                         num_districts, ideal_pop, assignment)
+                    _best_V = tally.V
+                    rule = CR.RuleSchedule(
+                        rule_config, max_iterations,
+                        start_locked=(hot_start_assignment is not None
+                                      and tally.V == 0))
+                    if rule.start_locked:
+                        log.info("County rule: the starting plan has no "
+                                 "violations, so the run begins in Lock.")
+                    else:
+                        log.info(
+                            "County rule: V=%d at the start; Free until "
+                            "iteration %d, Ramp until %d, then Lock. Weight "
+                            "%s, x%.0f by Lock.",
+                            tally.V, rule.ramp_iter, rule.lock_iter,
+                            ("automatic" if rule.auto_weight
+                             else f"{rule.weight_start:g}"),
+                            rule.weight_factor)
+
+            def _publish_rule() -> None:
+                """Put the rule's readout on the state when it has changed."""
+                nonlocal _rule_shown
+                shown = (rule.phase, tally.V, rule.cap, rule.rejects)
+                if shown != _rule_shown:
+                    _rule_shown = shown
+                    self.state.update(rule_phase=rule.phase, rule_V=tally.V,
+                                      rule_cap=rule.cap,
+                                      rule_rejects=rule.rejects)
+
+            def _rule_phase_end(phase: str, at: int) -> None:
+                """Note V as ``phase`` ends, for the run's report."""
+                with self.state._lock:
+                    self.state.rule_report = {
+                        **self.state.rule_report,
+                        phase: {"V": tally.V, "iteration": at}}
+                log.info("County rule: V=%d at the end of %s (iteration %d)",
+                         tally.V, CR.PHASE_LABELS[phase], at)
+
+            def _rule_finish() -> None:
+                if rule is None:
+                    return
+                _rule_phase_end(rule.phase, iteration)
+                _publish_rule()
+                log.info("County rule: %d proposals refused, %d stalls",
+                         rule.rejects, rule.stalls)
+
+            def _rule_rank_best() -> None:
+                """From Ramp on the best plan is the one with the fewest
+                violations, then the lowest score. The plan that was best on
+                score alone gives way at once to a current plan that has
+                fewer."""
+                nonlocal _best_V
+                if (tally.V, _current_base) < (_best_V, self.state.best_score):
+                    _best_V = tally.V
+                    self.state.update(
+                        best_assignment=assignment.copy(),
+                        best_score=_current_base,
+                        best_iteration=iteration,
+                        best_cut_edges=current_ps.cut_edges,
+                        best_temperature=ann.temperature if ann else 0.0,
+                        best_score_breakdown=_build_score_breakdown(
+                            current_ps, base_config))
+                self.state.update(best_rule_V=_best_V)
+
+            if rule is not None:
+                rule.begin(0, tally.V, ann.temperature if ann is not None else None)
+                if rule.ranked:
+                    self.state.update(best_rule_V=_best_V)
+                _publish_rule()
+
             # ── History ──────────────────────────────────────────────────────
             # Bounded and decimating: which series are kept depends on which
             # scores are on, and the first point is the starting plan.
@@ -1137,7 +1226,7 @@ class AlgorithmRunner:
                 """
                 nonlocal base_config, steer_config, _skw, compactness_cache
                 nonlocal current_ps, _current_pen, _current_base, _start_pen
-                nonlocal base, _epoch_values
+                nonlocal base, _epoch_values, _best_V
                 old_total = current_ps.total
 
                 # 0. The epoch so far was gathered under the old weights; it
@@ -1193,7 +1282,15 @@ class AlgorithmRunner:
                     best_total = best_ps.total
                     best_breakdown = _build_score_breakdown(best_ps, new_config)
                     best_cuts = best_ps.cut_edges
-                if current_ps.total < best_total:
+                if rule is not None and best_assignment is not None:
+                    _best_V = CR.count_violations(
+                        best_assignment, self.county_array, self.populations,
+                        num_districts, ideal_pop)
+                if (current_ps.total < best_total
+                        if rule is None or not rule.ranked else
+                        (tally.V, current_ps.total) < (_best_V, best_total)):
+                    if rule is not None:
+                        _best_V = tally.V
                     best_assignment = assignment.copy()
                     best_total = current_ps.total
                     best_iteration = iteration
@@ -1208,6 +1305,8 @@ class AlgorithmRunner:
                     factor = current_ps.total / old_total
                     ann.temperature *= factor
                     ann.initial_temp *= factor
+                    if rule is not None:
+                        rule.rescale(factor)
 
                 # 5. The new config takes over for the rest of the loop, and
                 #    the acceptance window starts again: the moves in it were
@@ -1236,6 +1335,8 @@ class AlgorithmRunner:
                     best_iteration=best_iteration,
                     best_cut_edges=best_cuts,
                     best_score_breakdown=best_breakdown,
+                    best_rule_V=(_best_V if rule is not None and rule.ranked
+                                 else None),
                     current_temperature=(ann.temperature if ann is not None
                                          else 0.0),
                     map_needs_update=True,
@@ -1272,6 +1373,9 @@ class AlgorithmRunner:
                     accept_rate=_accept_rate(),
                     cut_edges=current_ps.cut_edges,
                     history=self.state.history,
+                    rule_phase=rule.phase if rule is not None else None,
+                    rule_V=tally.V if rule is not None else None,
+                    rule_rejects=rule.rejects if rule is not None else None,
                 )
 
             perf = PF.open_perf_log(
@@ -1289,6 +1393,8 @@ class AlgorithmRunner:
                     n3_enabled=n3_enabled, n3_probability=n3_probability,
                     n3_max_attempts_per_stage=n3_max_attempts_per_stage,
                     reanchor_mode=reanchor_mode,
+                    county_rule=(dict(vars(rule_config)) if rule is not None
+                                 else None),
                     locked_districts=len(locked_districts),
                     hot_start=hot_start_assignment is not None,
                     epoch_length=delta_log.epoch,
@@ -1327,6 +1433,7 @@ class AlgorithmRunner:
                 if _stop:
                     log.info("Stopped by user")
                     _close_epoch()
+                    _rule_finish()
                     self.state.update(
                         status=AlgorithmStatus.IDLE,
                         status_message="Stopped",
@@ -1354,6 +1461,7 @@ class AlgorithmRunner:
                             self.state.update(status=AlgorithmStatus.PAUSED)
                         if _stop:
                             _close_epoch()
+                            _rule_finish()
                             self.state.update(
                                 status=AlgorithmStatus.IDLE,
                                 status_message="Stopped",
@@ -1374,6 +1482,16 @@ class AlgorithmRunner:
                         status_message="Running ReCom...",
                     )
                     perf.resume()
+
+                if rule is not None:
+                    _left = rule.begin(
+                        iteration, tally.V,
+                        ann.temperature if ann is not None else None)
+                    if _left is not None:
+                        _rule_phase_end(_left, iteration - 1)
+                        if _left == CR.FREE:
+                            _rule_rank_best()
+                        _publish_rule()
 
                 # ── Proposal dispatch ────────────────────────────────────────
                 # Order: flip wins over n=3, which wins over n=2. Each branch
@@ -1422,6 +1540,42 @@ class AlgorithmRunner:
                     perf.lap(PF.STATE_UPDATE)
                     continue
 
+                # ── County rule ──────────────────────────────────────────────
+                # The proposal's violation count, and the ratchet: a refused
+                # proposal is dropped here, before it is scored, the way an
+                # invalid one is.
+                if rule is not None:
+                    perf.lap(PF.CONTROL)
+                    _v_cur = tally.V
+                    _v_prop = tally.move(assignment, new_assignment)
+                    if not rule.allows(_v_prop, _v_cur):
+                        tally.move(new_assignment, assignment)
+                        if rule.refused(iteration):
+                            if rule.phase == CR.RAMP:
+                                log.info(
+                                    "County rule: %d proposals refused in a "
+                                    "row at iteration %d (V=%d, cap=%d); "
+                                    "allowing one more violation for the "
+                                    "next %d iterations.",
+                                    CR.STALL_REJECTS, iteration, _v_cur,
+                                    rule.cap, CR.STALL_RELIEF_ITERATIONS)
+                            elif rule.stalls == 1 or rule.stalls % 100 == 0:
+                                log.info(
+                                    "County rule: %d proposals refused in a "
+                                    "row in Lock at iteration %d (V=%d). "
+                                    "Lock is not relaxed.",
+                                    CR.STALL_REJECTS, iteration, _v_cur)
+                        perf.lap(PF.COUNTY_RULE)
+                        self.state.update(current_iteration=iteration,
+                                          current_flip_rate=_flip_p)
+                        _publish_rule()
+                        if ann is not None:
+                            cool_temperature(ann)
+                        perf.lap(PF.STATE_UPDATE)
+                        continue
+                    rule.passed()
+                    perf.lap(PF.COUNTY_RULE)
+
                 # ── Score proposal ───────────────────────────────────────────
                 if compactness_cache is not None:
                     compactness_proposal = compactness_cache.propose(new_assignment)
@@ -1433,9 +1587,17 @@ class AlgorithmRunner:
                 perf.scored()
 
                 # ── Metropolis acceptance ────────────────────────────────────
+                # With the county rule on, each side carries its violations at
+                # this iteration's weight. The plan's own score never does:
+                # the weight moves during the run, so a total that included
+                # it could not be compared from one phase to the next.
                 if ann is not None:
-                    is_worse = proposed_ps.total > current_ps.total
-                    accepted = accept_proposal(current_ps.total, proposed_ps.total, ann)
+                    _e_cur, _e_prop = current_ps.total, proposed_ps.total
+                    if rule is not None:
+                        _e_cur += rule.weight * _v_cur
+                        _e_prop += rule.weight * _v_prop
+                    is_worse = _e_prop > _e_cur
+                    accepted = accept_proposal(_e_cur, _e_prop, ann)
                     cool_temperature(ann)
                     if is_worse:
                         worse_window.append(1 if accepted else 0)
@@ -1464,6 +1626,8 @@ class AlgorithmRunner:
                     current_ps = proposed_ps
                     _current_pen = _proposed_pen
                     _current_base = _base_total(current_ps)
+                    if rule is not None:
+                        rule.took(_v_prop)
                     # Built before the update rather than inside its argument
                     # list, so the plan copy and the breakdown are timed as
                     # taking the plan and the update as the update.
@@ -1481,8 +1645,12 @@ class AlgorithmRunner:
                         score_breakdown=_breakdown,
                     )
                 else:
+                    if rule is not None:
+                        tally.move(new_assignment, assignment)
                     self.state.update(current_iteration=iteration,
                                       current_flip_rate=_flip_p)
+                if rule is not None:
+                    _publish_rule()
                 perf.lap(PF.STATE_UPDATE)
 
                 with self.state._lock:
@@ -1507,7 +1675,16 @@ class AlgorithmRunner:
                 # ... on the user's own weights, whatever the chain is being
                 # steered with: a plan is better because it is better by what
                 # the person asked for, not by what the schedule is nudging.
-                if accepted and _current_base < self.state.best_score:
+                # From the county rule's Ramp on, fewest violations first.
+                if accepted and (
+                        _current_base < self.state.best_score
+                        if rule is None or not rule.ranked else
+                        (tally.V, _current_base)
+                        < (_best_V, self.state.best_score)):
+                    if rule is not None:
+                        _best_V = tally.V
+                        if rule.ranked:
+                            self.state.update(best_rule_V=_best_V)
                     self.state.update(
                         best_assignment=assignment.copy(),
                         best_score=_current_base,
@@ -1566,6 +1743,7 @@ class AlgorithmRunner:
 
             log.info(f"Completed {max_iterations} iterations")
             _close_epoch()
+            _rule_finish()
             self.state.update(
                 status=AlgorithmStatus.COMPLETED,
                 status_message=f"Completed {max_iterations} iterations",

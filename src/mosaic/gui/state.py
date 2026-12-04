@@ -7,6 +7,7 @@ from typing import Optional
 
 import numpy as np
 
+from mosaic.county_rule import CountyRuleConfig
 from mosaic.history import RunHistory
 from mosaic.recom.annealing import AnnealingConfig
 from mosaic.scoring.score import ScoreConfig
@@ -74,6 +75,20 @@ class SharedState:
     reanchor_gamma: float = 1.0        # how much of the correction to take
     reanchor_clamp: float = 4.0        # band around the user's own weights
     reanchor_damping: float = 0.5      # share of the way there, in log space
+
+    # Texas House county rule (mosaic.county_rule). Frozen at run start. Off
+    # means the run never builds the tally and nothing below is touched.
+    county_rule: CountyRuleConfig = field(default_factory=CountyRuleConfig)
+    # Its live readout: phase ("" while off), the current plan's violation
+    # count, the ratchet's cap (None in Free), proposals refused so far, and
+    # the best plan's count (None until the best plan is ranked on it).
+    rule_phase: str = ""
+    rule_V: int = 0
+    rule_cap: Optional[int] = None
+    rule_rejects: int = 0
+    best_rule_V: Optional[int] = None
+    # {phase: {"V": ..., "iteration": ...}} at the end of each phase.
+    rule_report: dict = field(default_factory=dict)
 
     # Run progress
     current_iteration: int = 0
@@ -231,6 +246,12 @@ class SharedState:
             self.score_breakdown = {}
             self.best_score_breakdown = {}
             self.collinearity = None
+            self.rule_phase = ""
+            self.rule_V = 0
+            self.rule_cap = None
+            self.rule_rejects = 0
+            self.best_rule_V = None
+            self.rule_report = {}
             self.initial_assignment = None
             self.run_locked_districts = ()
             self.district_label_map = None

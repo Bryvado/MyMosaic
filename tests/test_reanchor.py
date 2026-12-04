@@ -455,6 +455,7 @@ def test_a_manual_reweight_restarts_the_anchor_from_the_new_weights(
 def test_the_settings_travel_in_a_preset():
     """A schedule, but one whose meaning is only legible against the weights
     in the same file, which is why it rides with them."""
+    from mosaic.county_rule import CountyRuleConfig
     from mosaic.presets import (
         default_preset,
         dumps_preset,
@@ -475,7 +476,8 @@ def test_the_settings_travel_in_a_preset():
     assert run_settings(back) == {
         "county_bias_enabled": False, "county_bias": 5.0,
         "reanchor_mode": "influence", "reanchor_gamma": -0.5,
-        "reanchor_clamp": 8.0, "reanchor_damping": 0.25}
+        "reanchor_clamp": 8.0, "reanchor_damping": 0.25,
+        "county_rule": CountyRuleConfig()}
 
     for bad in ({"gamma": 2.0}, {"clamp": 0.5}, {"damping": 1.5},
                 {"mode": "sideways"}):

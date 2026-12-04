@@ -55,7 +55,7 @@ _SETTINGS = ("num_districts", "pop_tolerance", "max_iterations", "score_config",
              "n3_probability", "n3_max_attempts_per_stage", "flip_enabled",
              "flip_midpoint", "tolerance_ratchet_mode", "tree_mode",
              "reanchor_mode", "reanchor_gamma", "reanchor_clamp",
-             "reanchor_damping",
+             "reanchor_damping", "county_rule",
              "hot_start_assignment", "hot_start_locked_districts")
 _THREAD_ENV = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
                "VECLIB_MAXIMUM_THREADS", "NUMEXPR_NUM_THREADS", "NUMBA_NUM_THREADS")

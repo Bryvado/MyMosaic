@@ -29,6 +29,7 @@ from ._common import (
     threading,
 )
 from .basemap_mixin import BasemapMixin
+from .county_rule_mixin import CountyRuleMixin
 from .ensemble_map_mixin import EnsembleMapMixin
 from .ensemble_mixin import EnsembleMixin
 from .ensemble_roster_mixin import EnsembleRosterMixin
@@ -65,6 +66,7 @@ _APP_MIXINS = (
     UpdatesMixin,
     TogglesMixin,
     TrendMixin,
+    CountyRuleMixin,
     MapMixin,
     IOMixin,
     RunnerMixin,
@@ -203,6 +205,7 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         # Track what data the current shapefile has
         self._has_elections: bool = False
         self._init_trend_state()
+        self._init_county_rule_state()
 
         # Fine Tune: a "continue-refining" mode that reseeds each run from the
         # current on-screen map (mutually exclusive with Start from Plan). _saved holds

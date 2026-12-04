@@ -31,6 +31,7 @@ try:
 except ModuleNotFoundError:  # Python 3.10 uses the TOML parser backport.
     import tomli as tomllib
 
+from mosaic.county_rule import CountyRuleConfig
 from mosaic.scoring.score import ScoreConfig
 
 PRESET_VERSION = 1
@@ -99,6 +100,12 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
     # preset written before this existed loads as it always did.
     "reanchor": {"mode": ("off", _REANCHOR_MODES), "gamma": (1.0, None),
                  "clamp": (4.0, None), "damping": (0.5, None)},
+    # Texas House county rule (mosaic.county_rule). A schedule too. The two
+    # phase points are percentages of the run; start_weight 0 is automatic
+    # and end_weight is a multiple of the start weight.
+    "county_rule": {"enabled": (False, None), "ramp_start_pct": (30, None),
+                    "lock_pct": (70, None), "start_weight": (0.0, None),
+                    "end_weight": (50.0, None)},
 }
 
 
@@ -128,6 +135,10 @@ NUMERIC_BOUNDS = {
     ("reanchor", "gamma"): (-1.0, 1.0),
     ("reanchor", "clamp"): (1.0, 20.0),
     ("reanchor", "damping"): (0.0, 1.0),
+    ("county_rule", "ramp_start_pct"): (0, 100),
+    ("county_rule", "lock_pct"): (0, 100),
+    ("county_rule", "start_weight"): (0.0, math.inf),
+    ("county_rule", "end_weight"): (1.0, math.inf),
 }
 
 
@@ -249,13 +260,19 @@ def write_preset(path: Path | str, preset: dict[str, dict[str, Any]]) -> None:
 def run_settings(preset: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Preset values that live on RunConfig rather than ScoreConfig."""
     p = validate_preset(preset)
-    cb, ra = p["county_bias"], p["reanchor"]
+    cb, ra, cr = p["county_bias"], p["reanchor"], p["county_rule"]
     return {"county_bias_enabled": cb["enabled"],
             "county_bias": float(cb["multiplier"]),
             "reanchor_mode": ra["mode"],
             "reanchor_gamma": float(ra["gamma"]),
             "reanchor_clamp": float(ra["clamp"]),
-            "reanchor_damping": float(ra["damping"])}
+            "reanchor_damping": float(ra["damping"]),
+            "county_rule": CountyRuleConfig(
+                enabled=bool(cr["enabled"]),
+                ramp_start=cr["ramp_start_pct"] / 100.0,
+                lock=cr["lock_pct"] / 100.0,
+                weight_start=float(cr["start_weight"]),
+                weight_end=float(cr["end_weight"]))}
 
 
 def to_score_config(preset: dict[str, dict[str, Any]], **overrides: Any) -> ScoreConfig:

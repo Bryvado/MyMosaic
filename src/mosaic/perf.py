@@ -71,10 +71,12 @@ BUCKETS: tuple[str, ...] = (
     "epoch",          # closing a collinearity epoch (writes its CSV row)
     "reanchor",       # re-anchoring the weights
     "log",            # the every-100-iterations log line
+    "county_rule",    # the Texas House county rule's tally and ratchet
     "perf",           # this log's own row
 )
 (CONTROL, CACHE_PROPOSE, SCORE, ACCEPT, COLLINEARITY, APPLY, STATE_UPDATE,
- HISTORY, BEST, RATCHET, EPOCH, REANCHOR, LOG, PERF) = range(len(BUCKETS))
+ HISTORY, BEST, RATCHET, EPOCH, REANCHOR, LOG, COUNTY_RULE,
+ PERF) = range(len(BUCKETS))
 
 # Counters recom_step_ig_n3 already reports through its `_stats` hook, plus
 # which stage a failed proposal stopped at: a stage-1 failure burned one
@@ -86,7 +88,11 @@ N3_STATS: tuple[str, ...] = ("no_third", "fail_stage1", "fail_stage2",
 def _columns() -> list[str]:
     cols = ["wall_time", "elapsed_s", "window_s", "iteration",
             "iters_in_window", "ips_window", "ips_overall",
-            "temperature", "active_tolerance", "flip_p"]
+            "temperature", "active_tolerance", "flip_p",
+            # Texas House county rule; blank when the option is off.
+            # rule_rejects counts the window's refusals, like every other
+            # count in the row.
+            "rule_phase", "rule_V", "rule_rejects"]
     for m in MOVES:
         cols += [f"{m}_proposed", f"{m}_valid", f"{m}_accepted", f"{m}_s",
                  f"{m}_invalid_s", f"{m}_ms"]
@@ -271,6 +277,7 @@ class PerfLog:
         self._thread_cpu = time.thread_time()
         self._gui = GUI.snapshot()
         self._n3_seen = dict.fromkeys(N3_STATS, 0)
+        self._rule_rejects = 0
 
     def _reset_window(self) -> None:
         self._buckets = [0.0] * len(BUCKETS)
@@ -360,7 +367,8 @@ class PerfLog:
 
     def row(self, *, iteration: int = 0, temperature=None,
             active_tolerance=None, flip_p=None, score=None, best_score=None,
-            accept_rate=None, cut_edges=None, history=None) -> None:
+            accept_rate=None, cut_edges=None, history=None,
+            rule_phase=None, rule_V=None, rule_rejects=None) -> None:
         """Close the window with one CSV row and start the next.
 
         The gauges are whatever the run can say about itself right now;
@@ -389,6 +397,10 @@ class PerfLog:
             "temperature": temperature,
             "active_tolerance": active_tolerance,
             "flip_p": flip_p,
+            "rule_phase": rule_phase,
+            "rule_V": rule_V,
+            "rule_rejects": (None if rule_rejects is None
+                             else rule_rejects - self._rule_rejects),
             "score_calls": self._score_calls,
             "score_s": self._buckets[SCORE],
             "score_ms": (self._buckets[SCORE] / self._score_calls * 1000.0
@@ -402,6 +414,8 @@ class PerfLog:
             "rss_bytes": rss_bytes(),
             "threads": threading.active_count(),
         }
+        if rule_rejects is not None:
+            self._rule_rejects = rule_rejects
         for i, m in enumerate(MOVES):
             n = self._proposed[i]
             cells[f"{m}_proposed"] = n
