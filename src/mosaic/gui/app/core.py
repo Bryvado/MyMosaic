@@ -34,6 +34,7 @@ from .ensemble_map_mixin import EnsembleMapMixin
 from .ensemble_mixin import EnsembleMixin
 from .ensemble_roster_mixin import EnsembleRosterMixin
 from .ensemble_views_mixin import EnsembleViewsMixin
+from .excess_splits_mixin import ExcessSplitsMixin
 from .export_mixin import ExportMixin
 from .goals_mixin import GoalsMixin
 from .history_mixin import HistoryMixin
@@ -67,6 +68,7 @@ _APP_MIXINS = (
     TogglesMixin,
     TrendMixin,
     CountyRuleMixin,
+    ExcessSplitsMixin,
     MapMixin,
     IOMixin,
     RunnerMixin,
@@ -206,6 +208,7 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         self._has_elections: bool = False
         self._init_trend_state()
         self._init_county_rule_state()
+        self._init_excess_state()
         # Per-frame chart and panel updaters that have failed this session
         # (see RenderMixin._guard), and whether a failure should raise
         # instead: the tests turn that on so a broken chart fails loudly.

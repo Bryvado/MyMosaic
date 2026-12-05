@@ -6,23 +6,24 @@ that knows the widgets.
 """
 from __future__ import annotations
 
-import time
+import numpy as np
 
 from mosaic import county_rule as CR
+from mosaic.gui.state import AlgorithmStatus
 
 from ._common import _LEFT_W, dpg
 
 # (header, pixel width, row key)
 _RULE_COLS = [
-    ("County",      150, "name"),
-    ("Population",   95, "population"),
-    ("Allowed",      70, "allowed"),
-    ("Touching",     75, "touching"),
-    ("Inside",       65, "inside"),
-    ("Crossing",     75, "crossing"),
-    ("Violations",   80, "violations"),
+    ("County",         120, "name"),
+    ("Population",      85, "population"),
+    ("Allowed",         60, "allowed"),
+    ("Touching",        65, "touching"),
+    ("Wholly inside",   95, "inside"),
+    ("Crossing",        65, "crossing"),
+    ("Violations",      70, "violations"),
+    ("Pieces to move", 180, "pieces"),
 ]
-_VIEW_REFRESH_SECONDS = 1.0
 
 
 class CountyRuleMixin:
@@ -32,7 +33,7 @@ class CountyRuleMixin:
 
     def _init_county_rule_state(self) -> None:
         self._rule_view_sig = None      # what the view's table was built from
-        self._rule_view_at = 0.0        # when it was last rebuilt
+        self._rule_view_iter = -1       # iteration it was built at
         self._rule_line_shown = None    # the status line's current text
 
     def _build_county_rule_group(self) -> None:
@@ -101,6 +102,10 @@ class CountyRuleMixin:
             self._rule_view_summary = self.theme.text(
                 "Counties with violations in the current plan.", "muted",
                 wrap=width - 24)
+            self.theme.text(
+                "Click a county to zoom the map to it, a piece to outline its "
+                "district. Counted whether or not the run enforces the rule.",
+                "muted", wrap=width - 24)
             dpg.add_spacer(height=4)
             with dpg.table(
                 tag="county_rule_table", header_row=True,
@@ -145,6 +150,7 @@ class CountyRuleMixin:
         dpg.configure_item("panel_county_rule",
                            show=dpg.get_value(self._panel_rule_item))
         self._rule_view_sig = None
+        self._rule_view_iter = -1
 
     def _sync_county_rule_available(self, has_county: bool) -> None:
         """A map without a County column cannot use the rule or its view."""
@@ -180,6 +186,28 @@ class CountyRuleMixin:
             dpg.configure_item(self._rule_txt, show=bool(line))
         self._update_county_rule_view()
 
+    def _district_labels(self, assignment, n_districts) -> np.ndarray:
+        """The number each district shows on the map (and in District Info)."""
+        with self.state._lock:
+            initial = self.state.initial_assignment
+            label_map = self.state.district_label_map
+        use_lm = label_map is not None and len(label_map) == n_districts
+        stable = np.arange(n_districts)
+        if initial is not None and len(initial) == len(assignment):
+            from mosaic.gui.map_view import stable_color_mapping
+            colors = stable_color_mapping(assignment, initial, n_districts)
+            present, first = np.unique(assignment, return_index=True)
+            stable[present] = colors[first]
+        return (np.asarray(label_map)[stable] if use_lm else stable + 1).astype(int)
+
+    def _on_rule_row(self, sender, _app_data, county) -> None:
+        dpg.set_value(sender, False)
+        self._zoom_map_to_county(int(county))
+
+    def _on_rule_piece(self, sender, _app_data, district) -> None:
+        dpg.set_value(sender, False)
+        self._select_district(int(district))
+
     def _update_county_rule_view(self) -> None:
         if not self._panel_live("panel_county_rule"):
             return
@@ -190,34 +218,39 @@ class CountyRuleMixin:
             assignment = self.state.current_assignment
             iteration = self.state.current_iteration
             n_districts = self.state.num_districts
+            status = self.state.status
+            phase = self.state.rule_phase
+            cap = self.state.rule_cap
         if assignment is None or len(assignment) != len(r.county_array):
             return
+        running = status in (AlgorithmStatus.RUNNING,
+                             AlgorithmStatus.PARTITIONING)
         sig = (id(assignment), iteration, n_districts)
-        now = time.monotonic()
-        if sig == self._rule_view_sig:
-            return
-        if (self._rule_view_sig is not None
-                and now - self._rule_view_at < _VIEW_REFRESH_SECONDS):
+        if not self._county_view_due((self._rule_view_iter, self._rule_view_sig),
+                                     sig, running, iteration):
             return
         self._rule_view_sig = sig
-        self._rule_view_at = now
+        self._rule_view_iter = iteration
 
         n_districts = max(int(n_districts), int(assignment.max()) + 1)
-        ideal = float(r.populations.sum()) / n_districts
-        rows = [row for row in CR.county_table(
-            assignment, r.county_array, r.populations, n_districts, ideal)
-            if row["violations"] > 0]
-        rows.sort(key=lambda row: (-row["violations"], row["county"]))
+        tally = self._county_tally_for(assignment, n_districts)
+        if tally is None:
+            return
+        rows = tally.rule_rows()
+        labels = self._district_labels(assignment, n_districts)
         names = r.county_names or []
-        total = sum(row["violations"] for row in rows)
+        ideal = float(r.populations.sum()) / n_districts
+        enforced = ""
+        if phase:
+            cap_text = "no cap" if cap is None else f"cap {cap}"
+            enforced = f" Rule on: {CR.PHASE_LABELS.get(phase, phase)}, {cap_text}."
         dpg.set_value(
             self._rule_view_summary,
-            f"V = {total} in {len(rows)} "
-            f"{'county' if len(rows) == 1 else 'counties'} "
-            f"(current plan). Ideal district population {ideal:,.0f}."
-            if rows else
-            "No violations: the current plan follows the county rule. "
-            f"Ideal district population {ideal:,.0f}.")
+            (f"Total violations {tally.V} in {len(rows)} "
+             f"{'county' if len(rows) == 1 else 'counties'} (current plan)."
+             if rows else
+             "Total violations 0: the current plan follows the county rule.")
+            + f" Ideal district population {ideal:,.0f}." + enforced)
         dpg.delete_item("county_rule_table", children_only=True, slot=1)
         for row in rows:
             c = row["county"]
@@ -232,4 +265,14 @@ class CountyRuleMixin:
             }
             with dpg.table_row(parent="county_rule_table"):
                 for _, _, key in _RULE_COLS:
-                    dpg.add_text(cells[key])
+                    if key == "name":
+                        dpg.add_selectable(label=cells[key], user_data=c,
+                                           callback=self._on_rule_row)
+                    elif key == "pieces":
+                        with dpg.group():
+                            for d, pop in row["pieces"]:
+                                dpg.add_selectable(
+                                    label=f"district {labels[d]} ({pop:,.0f})",
+                                    user_data=d, callback=self._on_rule_piece)
+                    else:
+                        dpg.add_text(cells[key])

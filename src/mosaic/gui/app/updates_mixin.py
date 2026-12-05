@@ -1265,6 +1265,10 @@ class UpdatesMixin:
         with self._guard("county_rule"):
             self._update_county_rule()
 
+        # Excess Splits view, on District Info's schedule
+        with self._guard("excess_splits"):
+            self._update_excess_view()
+
         # Phase plot (metric-vs-metric trajectory); no-op unless its panel is open
         with self._guard("comet_plot"):
             self._update_phase_plot()
@@ -1545,6 +1549,7 @@ class UpdatesMixin:
             dpg.set_value(self._panel_cs_item, False)
             dpg.configure_item("panel_county_splits", show=False)
         self._sync_county_rule_available(has_county)
+        self._sync_excess_available(has_county)
 
         # Map-fill availability relabels combo entries and clears a selection
         # whose required data is absent.

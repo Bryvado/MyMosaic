@@ -589,6 +589,10 @@ class VisualsMixin:
             a = self.state.current_assignment
             a = a.copy() if a is not None else None
             n = self.state.num_districts
+        if a is not None and len(a):
+            # The plan on screen can hold more districts than the slider says
+            # (a finished run, before a new one starts); size by the plan.
+            n = max(int(n), int(a.max()) + 1)
         arrays = self.runner.election_arrays if self.runner else None
         if a is None or not arrays or len(arrays[0][0]) != len(a):
             if self._likely_sig is not None:
