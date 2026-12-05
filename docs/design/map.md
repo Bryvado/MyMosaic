@@ -42,7 +42,7 @@ People can change how the lines draw. Map style sits under the map in two rows a
 | State outline: colour | `map-district-line` | any |
 | Fill opacity | 45% with basemap, 100% without | 0 to 100% |
 
-Each line has one control that hides it: the Counties (or Cities) and Precincts checkboxes, and the "No outline" fill for district borders. Their widths only style them. The state outline has no other switch, so a width of 0 hides it.
+Each line has one checkbox that hides it: District lines, Counties (or Cities) or Splits, and Precincts. The Map style row offers a line's width and colour only while that line is on, so it lists only what is drawn. The state outline has no checkbox, so its width is always offered, and a width of 0 hides it.
 
 A line is drawn centred on the boundary and antialiased, with the same weight at every angle: a 2px line is 2px of ink whether the border runs straight or on a diagonal. Exports widen every line by half the export's scale (a 3x PNG draws lines at 2x), continuously, so a larger export never has lighter lines. Choices are saved with the app's settings, not with a score preset. "City lines" takes the name of whatever unit the place column holds.
 

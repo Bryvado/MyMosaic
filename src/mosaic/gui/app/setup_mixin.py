@@ -626,6 +626,7 @@ class SetupMixin:
                     # a bare text item reports its glyph height, not the frame
                     # padding Dear PyGui lays it out with.
                     self._build_map_style_row()
+                    self._sync_style_row()
                     with dpg.group(tag="basemap_credit", show=False) as credit:
                         self._basemap_credit_text = self.theme.text(
                             B.ATTRIBUTION, "muted")
@@ -858,6 +859,11 @@ class SetupMixin:
                 dpg.add_table_column(width_fixed=True)
                 with dpg.table_row():
                     with dpg.group(horizontal=True):
+                        self._district_lines = dpg.add_checkbox(
+                            label="District lines", default_value=True,
+                            callback=self._on_district_lines_toggle)
+                        self._tooltip(self._district_lines,
+                                      "Draw the borders between districts.")
                         self._splits_view = dpg.add_checkbox(
                             label="Splits", default_value=False, enabled=False,
                             callback=self._on_splits_view_toggle)
@@ -893,19 +899,23 @@ class SetupMixin:
         """Width and colour for each kind of line, and the fill's opacity.
 
         Two rows under the map. Each line is shown or hidden by its own
-        control (Counties, Precincts, the "No outline" fill), so its width
-        here only styles it; the state outline has no other switch, and a
-        width of 0 hides it. A colour swatch opens a picker. Everything
+        checkbox (District lines, Counties or Splits, Precincts), and its
+        width and colour are offered here only while it is on; the state
+        outline has no other switch, so it is always offered and a width of
+        0 hides it. A colour swatch opens a picker. Everything
         here applies to the screen and to PNG and PDF exports, and is
         saved in .mosaic/, not in presets.
         """
         self._style_width: dict = {}
         self._style_color: dict = {}
         self._style_label: dict = {}
+        self._style_group: dict = {}
         defaults = default_colors(self.theme.palette)
 
         def line(kind: str, label: str, hint: str) -> None:
             low = MIN_WIDTHS[kind]
+            self._style_group[kind] = dpg.add_group(horizontal=True)
+            dpg.push_container_stack(self._style_group[kind])
             self._style_label[kind] = self.theme.text(label, "muted")
             self._style_width[kind] = dpg.add_input_float(
                 default_value=self._map_style.width(kind), min_value=low,
@@ -920,16 +930,17 @@ class SetupMixin:
                 default_value=self._map_style.color(kind, defaults) + (255,),
                 no_inputs=True, no_label=True, no_alpha=True, no_tooltip=True,
                 callback=self._on_map_style_color, user_data=kind)
+            dpg.pop_container_stack()
 
         with dpg.group(tag="map_style_row"):
             with dpg.group(horizontal=True):
                 self.theme.text("Map style", "subheading")
                 line("district", "District borders",
-                     "The lines between districts. The \"No outline\" fill "
-                     "hides them.")
+                     "The lines between districts. District lines shows "
+                     "them.")
                 line("place", line_label(self._place_unit),
                      "The lines between places in the place column. Counties "
-                     "shows them; where one runs along a district border it "
+                     "or Splits shows them; where one runs along a district border it "
                      "is drawn down the border's middle.")
             with dpg.group(horizontal=True):
                 line("precinct", "Precinct lines",

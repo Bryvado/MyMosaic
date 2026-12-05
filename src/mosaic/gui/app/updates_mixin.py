@@ -1543,6 +1543,7 @@ class UpdatesMixin:
             dpg.set_value(self._splits_view, False)
             if self.map_view:
                 self.map_view.splits_view = False
+        self._sync_style_row()
         # Enable/disable county splits panel menu item; close if now unavailable
         dpg.configure_item(self._panel_cs_item, enabled=has_county)
         if not has_county and dpg.is_item_shown("panel_county_splits"):

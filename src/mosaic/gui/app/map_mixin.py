@@ -11,7 +11,6 @@ from mosaic.gui.map_view import MapView
 from ._common import (
     _FILL_ATTRS,
     _FILL_NEEDS,
-    _FILL_NO_OUTLINE,
     _FILL_NONE,
     _FILL_OPTIONS,
     _MAP_DH,
@@ -556,16 +555,45 @@ class MapMixin:
             self.state.update(map_needs_update=True)
 
     def _on_county_overlay_toggle(self):
+        self._sync_style_row()
         if self.map_view is None:
             return
         self.map_view.county_overlay = dpg.get_value(self._county_overlay)
         self._rerender_map()
 
     def _on_precinct_overlay_toggle(self):
+        self._sync_style_row()
         if self.map_view is None:
             return
         self.map_view.precinct_overlay = dpg.get_value(self._precinct_overlay)
         self._rerender_map()
+
+    def _on_district_lines_toggle(self):
+        self._sync_style_row()
+        if self.map_view is None:
+            return
+        self.map_view.show_district_lines = bool(
+            dpg.get_value(self._district_lines))
+        self._rerender_map()
+
+    def _line_shown(self, kind: str) -> bool:
+        """Is this kind of line on the map now? The outline has no switch of
+        its own: a width of 0 hides it, so its width is always offered."""
+        if kind == "district":
+            return bool(dpg.get_value(self._district_lines))
+        if kind == "place":
+            return bool(dpg.get_value(self._county_overlay)
+                        or dpg.get_value(self._splits_view))
+        if kind == "precinct":
+            return bool(dpg.get_value(self._precinct_overlay))
+        return True
+
+    def _sync_style_row(self):
+        """Offer width and colour only for the lines that are drawn."""
+        if not getattr(self, "_style_group", None):
+            return
+        for kind, group in self._style_group.items():
+            dpg.configure_item(group, show=self._line_shown(kind))
 
     # ── Map fill combo ───────────────────────────────────────────────────────
     def _fill_labels(self) -> list[str]:
@@ -581,15 +609,14 @@ class MapMixin:
         for label, _attr, need in _FILL_OPTIONS:
             out.append(label if avail.get(need, False)
                        else f"{label}  ({_FILL_NEEDS[need]})")
-        return out + [_FILL_NO_OUTLINE]
+        return out
 
-    def _set_fill(self, view_attr, *, show_lines=True):
+    def _set_fill(self, view_attr):
         """Point the map at exactly one fill (or None) and repaint."""
         if self.map_view is None:
             return
         for a in _FILL_ATTRS:
             setattr(self.map_view, a, a == view_attr)
-        self.map_view.show_district_lines = show_lines
         self._rerender_map()
 
     def _on_fill_combo(self):
@@ -597,9 +624,6 @@ class MapMixin:
         absent, since the item is listed but not usable."""
         self._sync_basemap_to_fill()
         choice = dpg.get_value(self._fill_combo)
-        if choice == _FILL_NO_OUTLINE:
-            self._set_fill(None, show_lines=False)
-            return
         if choice == _FILL_NONE:
             self._set_fill(None)
             return
@@ -636,8 +660,6 @@ class MapMixin:
         self._fill_avail = avail
         current = dpg.get_value(self._fill_combo)
         dpg.configure_item(self._fill_combo, items=self._fill_labels())
-        if current == _FILL_NO_OUTLINE:
-            return
         for label, _attr, need in _FILL_OPTIONS:
             if current.startswith(label):
                 if avail.get(need, False):
@@ -649,6 +671,7 @@ class MapMixin:
         dpg.set_value(self._fill_combo, _FILL_NONE)
 
     def _on_splits_view_toggle(self):
+        self._sync_style_row()
         if self.map_view is None:
             return
         self.map_view.splits_view = dpg.get_value(self._splits_view)

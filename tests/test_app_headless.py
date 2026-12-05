@@ -712,3 +712,45 @@ def test_a_run_records_only_what_is_on_or_open_and_revert_still_works(app):
     app._on_panel_mm_toggle()
     app._set_visual("comet", False)
     _reset_visuals(app)
+
+
+def test_district_lines_checkbox_hides_and_restores_district_borders(app):
+    from mosaic.gui.app._common import _FILL_NONE
+    assert dpg.get_value(app._district_lines) is True
+    assert _FILL_NONE in app._fill_labels()
+    assert not any("No Outline" in item for item in app._fill_labels())
+    try:
+        dpg.set_value(app._district_lines, False)
+        app._on_district_lines_toggle()
+        assert app.map_view.show_district_lines is False
+    finally:
+        dpg.set_value(app._district_lines, True)
+        app._on_district_lines_toggle()
+    assert app.map_view.show_district_lines is True
+
+
+def test_map_style_offers_only_the_lines_that_are_on(app):
+    def shown():
+        return {k for k, g in app._style_group.items() if dpg.is_item_shown(g)}
+
+    checks = {"district": app._district_lines, "precinct": app._precinct_overlay,
+              "place": app._county_overlay}
+    before = {k: dpg.get_value(c) for k, c in checks.items()}
+    toggles = {"district": app._on_district_lines_toggle,
+               "precinct": app._on_precinct_overlay_toggle,
+               "place": app._on_county_overlay_toggle}
+    try:
+        for kind, chk in checks.items():
+            dpg.set_value(chk, False)
+            toggles[kind]()
+        assert dpg.get_value(app._splits_view) is False
+        assert shown() == {"outline"}            # its width is its only switch
+        for kind, chk in checks.items():
+            dpg.set_value(chk, True)
+            toggles[kind]()
+            assert kind in shown()
+        assert shown() == {"district", "place", "precinct", "outline"}
+    finally:
+        for kind, chk in checks.items():
+            dpg.set_value(chk, before[kind])
+            toggles[kind]()

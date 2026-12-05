@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from mosaic import basemap as B
 from mosaic.paths import cache_dir
 
-from ._common import _FILL_NO_OUTLINE, _FILL_NONE, _FILL_OPTIONS, dpg, log
+from ._common import _FILL_NONE, _FILL_OPTIONS, dpg, log
 
 # Fills the basemap is on for unless the user says otherwise. A translucent
 # fill makes the colour scales of the other fills harder to read (map.md).
@@ -37,7 +37,7 @@ class BasemapMixin:
     def _fill_key(self) -> str:
         """A stable name for the current fill, for per-fill basemap choices."""
         choice = dpg.get_value(self._fill_combo)
-        if choice in (_FILL_NONE, _FILL_NO_OUTLINE):
+        if choice == _FILL_NONE:
             return "districts"
         for label, attr, _need in _FILL_OPTIONS:
             if choice.startswith(label):
