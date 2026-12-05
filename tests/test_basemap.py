@@ -286,8 +286,9 @@ def nc_view():
     order = np.argsort(gdf.geometry.bounds["minx"].values)
     assignment = np.empty(len(gdf), dtype=np.int32)
     assignment[order] = np.arange(len(gdf)) * 6 // len(gdf)
-    # Whole-pixel black borders, so a border pixel is told from fill by colour.
-    view.style = MapStyle(widths={"district": 2.0, "place": 1.0, "precinct": 1.0})
+    # Black borders and no outline; border pixels are found by recolouring.
+    view.style = MapStyle(widths={"district": 2.0, "place": 1.0, "precinct": 1.0,
+                                  "outline": 0.0})
     view.line_colors = {"district": (0, 0, 0), "place": (180, 180, 180),
                         "precinct": (255, 0, 255)}
     return view, assignment
@@ -312,19 +313,24 @@ def test_the_fill_is_composited_over_the_basemap(nc_view):
     finally:
         view.basemap, view.basemap_on, view.fill_opacity = None, False, 1.0
     inside = view._pixel_map >= 0
-    lines = (plain[..., :3] == 0).all(axis=-1)
-    fill = inside & ~lines
+    colors = view.line_colors
+    view.line_colors = {k: (255, 255, 255) for k in colors}
+    try:
+        white = view.compose_rgba(assignment, 6).astype(np.int32)
+    finally:
+        view.line_colors = colors
+    touched = (white != plain).any(axis=-1)
+    lines = touched & (plain[..., :3] == 0).all(axis=-1)
+    fill = inside & ~touched
     fill[5:9, 5:9] = False
     want = np.rint(np.array([10, 200, 30]) + (plain[fill][:, :3] - [10, 200, 30]) * 0.45)
     assert np.abs(over[fill][:, :3] - want).max() <= 1
     # Outside the precincts the basemap shows through as context.
     outside = ~inside
     outside[5:9, 5:9] = False
-    # (A border's second pixel can fall just outside where it meets the coast.)
-    beyond = over[outside][:, :3]
-    plain_basemap = (beyond == [10, 200, 30]).all(axis=-1)
-    assert plain_basemap.mean() > 0.999
-    assert (beyond[~plain_basemap] == 0).all()
+    # (A border's rim can fall just outside where it meets the coast.)
+    beyond = over[outside & ~touched][:, :3]
+    assert (beyond == [10, 200, 30]).all()
     # District borders are untouched; place names sit on top of everything.
     assert (over[lines & inside][:, :3] == 0).all()
     assert (over[5:9, 5:9, :3] == 255).all()
