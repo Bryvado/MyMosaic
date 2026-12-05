@@ -34,6 +34,14 @@ import numpy as np
 import shapely
 from PIL import Image, ImageDraw, ImageFont
 
+from mosaic.excess_splits import (
+    EXCESS_BINS,
+    EXCESS_LINE_WIDTH,
+    HATCH_SPACING,
+    HATCH_WIDTH,
+    PIECE_LINE_WIDTH,
+    count_bin,
+)
 from mosaic.gui.layout import blend_fill
 from mosaic.gui.map_style import MapStyle, boundary_distance, line_reach, paint
 
@@ -72,7 +80,8 @@ def _label_stamp(text: str, size: int, stroke: int):
     key = (text, size, stroke)
     if key not in _STAMPS:
         font, use_anchor = _label_font(size)
-        pad = 4 * size + 4 * stroke                 # generous; cropped below
+        # Generous, and wide enough for a long line; cropped below.
+        pad = max(4, len(text)) * size + 4 * stroke
         img = Image.new("RGBA", (pad * 2, pad * 2), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
         if use_anchor:
@@ -203,6 +212,9 @@ _DEMO_RAMP = np.array(
 _BG_COLOR           = np.array([18,  18,  18,  255], dtype=np.uint8)
 _BLANK_COLOR        = np.array([55,  55,  55,  220], dtype=np.uint8)
 _SPLITS_DIM_RGBA    = np.array([28,  28,  28,  255], dtype=np.uint8)
+_LEGEND_BG          = (40, 40, 44)      # opaque; the legend's text is white
+# Weight of the fill under a tinted piece; the rest is the county's red.
+PIECE_TINT          = 0.55
 
 
 def county_split_masks(assignment, county_ids, n_districts):
@@ -369,6 +381,25 @@ class MapView:
         # True: cheap centroid; False: pole-of-inaccessibility
         self.fast_labels: bool = False
         self.precinct_overlay: bool = False          # faint white precinct boundaries
+        # Excess splits (mosaic.excess_splits): outline each county touching
+        # more districts than it needs, red by how many more. A line overlay,
+        # drawn over everything but labels. The count comes from
+        # excess_source(assignment, n_districts) -> per-county excess, which
+        # the app sets; without one, nothing is drawn.
+        self.excess_overlay: bool = False
+        # County rule (mosaic.county_rule): outline each county with
+        # violations, hatch the pieces that would have to move. Covers the
+        # excess-splits layer, which is not drawn while this one is on.
+        self.rule_overlay: bool = False
+        # How offending pieces are marked: "hatch" or "tint" (one blended
+        # layer). Both are drawn into the map's image, so they cost the same
+        # in light rendering (measured: about 60 ms a refresh either way on
+        # a 1100x600 North Carolina map), and hatching is kept in both modes.
+        self.piece_style: str = "hatch"
+        self.excess_source = None
+        # A district picked from the County Rule view, outlined in cyan.
+        self.selected_district: Optional[int] = None
+        self._pending_legend = None
         # Width and colour of district borders, place lines and precinct
         # lines (mosaic.gui.map_style), set from the Map style row. The colours
         # are the theme defaults a line uses until the user picks one.
@@ -508,6 +539,24 @@ class MapView:
             return None
         return Projection(self._total_bounds, self._w, self._h,
                           tuple(self._view_bounds))
+
+    def fit_fraction(self, geo_bounds):
+        """(x0, y0, x1, y1) of shapefile bounds as fractions of the fitted,
+        unzoomed image, y down: the coordinates a MapViewport uses. None
+        before a map is loaded."""
+        if self._total_bounds is None:
+            return None
+        b0, b1, b2, b3 = self._total_bounds
+        W, H = float(self._w), float(self._h)
+        gw, gh = max(b2 - b0, 1e-9), max(b3 - b1, 1e-9)
+        scale = min(W / gw, H / gh) * 0.96
+        ox, oy = (W - gw * scale) / 2.0, (H - gh * scale) / 2.0
+        minx, miny, maxx, maxy = geo_bounds
+        x0 = ((minx - b0) * scale + ox) / W
+        x1 = ((maxx - b0) * scale + ox) / W
+        y0 = (H - ((maxy - b1) * scale + oy)) / H
+        y1 = (H - ((miny - b1) * scale + oy)) / H
+        return (x0, y0, x1, y1)
 
     def _basemap_for_frame(self):
         """The basemap, if it is on and was painted for exactly this raster."""
@@ -726,6 +775,177 @@ class MapView:
         return self._label_edges(
             np.where(pm >= 0, ca[np.clip(pm, 0, nca - 1)], -1))
 
+    def _county_tally(self, assignment, n_districts):
+        """The app's CountyTally advanced to ``assignment``, or None."""
+        if self.excess_source is None or self._county_array is None:
+            return None
+        tally = self.excess_source(assignment, n_districts)
+        if (tally is None or tally.excess is None
+                or len(tally.excess) <= int(self._county_array.max())):
+            return None
+        return tally
+
+    def _pixel_counties(self):
+        pm = self._pixel_map
+        ca = self._county_array
+        return np.where(pm >= 0, ca[np.clip(pm, 0, len(ca) - 1)], -1)
+
+    @staticmethod
+    def _region_edges(labels, flagged):
+        """Edges between different labels with a flagged pixel on one side."""
+        h = np.zeros(labels.shape, dtype=bool)
+        v = np.zeros(labels.shape, dtype=bool)
+        h[:-1, :] = ((labels[:-1, :] != labels[1:, :])
+                     & (flagged[:-1, :] | flagged[1:, :]))
+        v[:, :-1] = ((labels[:, :-1] != labels[:, 1:])
+                     & (flagged[:, :-1] | flagged[:, 1:]))
+        return h, v
+
+    @staticmethod
+    def _paint_edges(rgba, edges, width: float, rgb) -> None:
+        """Paint a line along ``edges`` (h, v), working only on the box the
+        edges and the line's reach cover rather than the whole image."""
+        h, v = edges
+        marked = h | v
+        rows = np.flatnonzero(marked.any(axis=1))
+        if not len(rows):
+            return
+        cols = np.flatnonzero(marked.any(axis=0))
+        reach = line_reach(width)
+        pad = int(np.ceil(reach)) + 2
+        y0, y1 = max(0, rows[0] - pad), min(h.shape[0], rows[-1] + pad + 1)
+        x0, x1 = max(0, cols[0] - pad), min(h.shape[1], cols[-1] + pad + 1)
+        # The last row of h and column of v are unused by boundary_distance,
+        # so a crop needs its own: keep the edge past the box's far side out.
+        hc = h[y0:y1, x0:x1].copy()
+        vc = v[y0:y1, x0:x1].copy()
+        hc[-1, :] = False
+        vc[:, -1] = False
+        paint(rgba[y0:y1, x0:x1], boundary_distance(hc, vc, reach), width, rgb)
+
+    def _outline_counties(self, rgba, county, counts) -> None:
+        """Outline each county with a count > 0 in its bin's red, at one
+        fixed width; deeper reds last, so they win where two meet."""
+        bins = count_bin(counts)
+        pixel_bin = np.where(county >= 0, bins[np.clip(county, 0, None)], -1)
+        width = EXCESS_LINE_WIDTH * self.line_scale
+        for i, (_low, _label, rgb) in enumerate(EXCESS_BINS):
+            flagged = pixel_bin == i
+            if flagged.any():
+                self._paint_edges(rgba, self._region_edges(county, flagged),
+                                  width, rgb)
+
+    def _draw_pieces(self, rgba, assignment, tally) -> None:
+        """Each offending piece: hatched (or tinted) in its county's colour
+        over the fill, and a thin outline of its own."""
+        pieces = tally.pieces()
+        if not pieces.any():
+            return
+        # Per precinct first, then one lookup per pixel.
+        ca = self._county_array
+        flag = pieces[ca, assignment]
+        if not flag.any():
+            return
+        pm = self._pixel_map
+        n = len(ca)
+        bins = count_bin(tally.violations)
+        p_bin = np.append(np.where(flag, bins[ca], -1), -1).astype(np.int8)
+        p_piece = np.append(np.where(flag, ca.astype(np.int64) * pieces.shape[1]
+                                     + assignment, -1), -1)
+        idx = np.where(pm >= 0, pm, n)
+        pixel_bin = p_bin[idx]
+        piece = p_piece[idx]
+        width = PIECE_LINE_WIDTH * self.line_scale
+        stripe = None
+        for i, (_low, _label, rgb) in enumerate(EXCESS_BINS):
+            mine = pixel_bin == i
+            if not mine.any():
+                continue
+            if self.piece_style == "hatch":
+                if stripe is None:
+                    yy, xx = np.ogrid[:pm.shape[0], :pm.shape[1]]
+                    spacing = max(2, int(round(HATCH_SPACING * self.line_scale)))
+                    thick = max(1, int(round(HATCH_WIDTH * self.line_scale)))
+                    stripe = (xx + yy) % spacing < thick
+                rgba[mine & stripe, :3] = rgb
+            else:
+                rgba[mine, :3] = blend_fill(rgba[mine, :3], np.array(rgb, np.uint8),
+                                            PIECE_TINT)
+            self._paint_edges(rgba, self._region_edges(piece, mine), width, rgb)
+
+    def _draw_county_layers(self, rgba, assignment, n_districts) -> None:
+        """The County rule layer, or Excess splits when only it is on (the
+        rule's layer covers it), and the legend for whichever is drawn."""
+        tally = self._county_tally(assignment, n_districts)
+        if tally is None:
+            return
+        county = self._pixel_counties()
+        if self.rule_overlay:
+            if tally.V > 0:
+                self._draw_pieces(rgba, assignment, tally)
+                self._outline_counties(rgba, county, tally.violations)
+            self._pending_legend = dict(
+                total_text=f"Total violations {tally.V}", pieces=True,
+                note="Includes excess splits" if self.excess_overlay else None)
+        else:
+            total = int(tally.excess.sum())
+            if total > 0:
+                self._outline_counties(rgba, county, tally.excess)
+            self._pending_legend = dict(total_text=f"Total excess {total}")
+
+    def _draw_selected(self, rgba, assignment) -> None:
+        d = self.selected_district
+        if d is None:
+            return
+        pm = self._pixel_map
+        district = np.where(pm >= 0, assignment[np.clip(pm, 0, len(assignment) - 1)], -1)
+        mine = district == d
+        if not mine.any():
+            return
+        edges = self._region_edges(district, mine)
+        width = 3.0 * self.line_scale
+        self._paint_edges(rgba, edges, width + 2, (0, 0, 0))
+        self._paint_edges(rgba, edges, width, (0, 230, 255))
+
+    def _legend(self, rgba, total_text: str, *, pieces: bool = False,
+                note: str | None = None) -> None:
+        """Swatches 1, 2, 3+ (and the hatch, with ``pieces``) and the total,
+        on an opaque box in the bottom-left corner."""
+        scale = max(1, int(round(self.line_scale)))
+        size, sw, pad = 12 * scale, 12 * scale, 6 * scale
+        swatches = [(label, rgb, False) for _low, label, rgb in EXCESS_BINS]
+        if pieces:
+            swatches.append(("piece to move", EXCESS_BINS[1][2], True))
+        lines = [_label_stamp(total_text, size, scale)]
+        if note:
+            lines.append(_label_stamp(note, size, scale))
+        stamps = [_label_stamp(t, size, scale) for t, _rgb, _h in swatches]
+        row_w = sum(sw + 3 * scale + st[0].shape[1] + pad for st in stamps)
+        box_w = max([row_w] + [st[0].shape[1] for st in lines]) + 2 * pad
+        line_h = max(sw, size + 4 * scale)
+        box_h = (1 + len(lines)) * line_h + (2 + len(lines)) * pad
+        h, w = rgba.shape[:2]
+        x0, y1 = pad, h - pad
+        y0 = max(0, y1 - box_h)
+        x1 = min(w, x0 + box_w)
+        rgba[y0:y1, x0:x1, :3] = _LEGEND_BG
+        x = x0 + pad
+        cy = y0 + pad + line_h // 2
+        for (stamp, _ax, _ay), (_t, rgb, hatch) in zip(stamps, swatches):
+            ys, xs = slice(cy - sw // 2, cy - sw // 2 + sw), slice(x, x + sw)
+            if hatch:
+                box = rgba[ys, xs, :3]
+                yy, xx = np.indices(box.shape[:2])
+                box[(xx + yy) % HATCH_SPACING < HATCH_WIDTH] = rgb
+            else:
+                rgba[ys, xs, :3] = rgb
+            x += sw + 3 * scale
+            _blend_stamp(rgba, stamp, x, cy - stamp.shape[0] // 2)
+            x += stamp.shape[1] + pad
+        for stamp, _ax, _ay in lines:
+            cy += line_h + pad
+            _blend_stamp(rgba, stamp, x0 + pad, cy - stamp.shape[0] // 2)
+
     def _clear_raster_caches(self):
         """Release positions and border masks when replacing the pixel grid."""
         self._label_centers_cache = None
@@ -929,6 +1149,13 @@ class MapView:
             self._line(rgba, self._static_edges("state"), "outline",
                        cache="state")
 
+        # ── County layers (excess splits, county rule): above every line ─────
+        # Their legend goes on last, over place names and district labels.
+        self._pending_legend = None
+        if self.excess_overlay or self.rule_overlay:
+            self._draw_county_layers(rgba, assignment, n_districts)
+        self._draw_selected(rgba, assignment)
+
         # ── Basemap place names: above the borders, below district labels ────
         if base is not None:
             self._basemap_names(rgba, base)
@@ -1046,4 +1273,7 @@ class MapView:
                 stamp, ax, ay = _label_stamp(text, font_h, stroke_w)
                 _blend_stamp(rgba, stamp, px - ax, py - ay)
 
+        if self._pending_legend is not None:
+            self._legend(rgba, **self._pending_legend)
+            self._pending_legend = None
         return rgba

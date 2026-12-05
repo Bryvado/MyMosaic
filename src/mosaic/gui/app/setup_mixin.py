@@ -154,6 +154,7 @@ class SetupMixin:
         self._build_hinge_panel()
         self._build_district_info_panel()
         self._build_county_rule_panel()
+        self._build_excess_panel()
         self._build_phase_panel()
         self._build_visual_panels()
 
@@ -329,6 +330,10 @@ class SetupMixin:
                     self._panel_rule_item = dpg.add_menu_item(
                         label="County Rule", check=True, default_value=False,
                         callback=self._on_panel_rule_toggle,
+                    )
+                    self._panel_excess_item = dpg.add_menu_item(
+                        label="Excess Splits", check=True, default_value=False,
+                        show=False, callback=self._on_panel_excess_toggle,
                     )
                     self._panel_popdev_item = dpg.add_menu_item(
                         label="Population Deviation", check=True, default_value=False,
@@ -639,6 +644,7 @@ class SetupMixin:
         dpg.setup_dearpygui()
 
         self.map_view = MapView("map_texture", _MAP_DW, _MAP_DH)
+        self.map_view.excess_source = self._county_tally_for
         self.map_view.style = self._map_style
         self.map_view.line_colors = default_colors(self.theme.palette)
         self._sync_basemap_to_fill()
@@ -855,6 +861,7 @@ class SetupMixin:
                         self._splits_view = dpg.add_checkbox(
                             label="Splits", default_value=False, enabled=False,
                             callback=self._on_splits_view_toggle)
+                        self._build_excess_overlay_toggle()
                         # Second row, where there is room: hidden unless two
                         # elections are loaded.
                         self._build_trend_selector(

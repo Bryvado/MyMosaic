@@ -10,7 +10,9 @@ Rules for the map, its basemap, the lines a person can restyle, and the charts t
 4. Precinct lines, then city (or county) lines
 5. District borders; where one runs along a city line, the city line is drawn again down its middle, narrower than the border, so the edge reads as both
 6. The state outline
-7. Basemap place names, then district labels
+7. County layers: Excess splits or County rule (see below)
+8. Basemap place names, then district labels
+9. The county layers' legend
 
 Borders and labels always sit above the fill so a district is readable with or without the basemap.
 
@@ -43,6 +45,19 @@ People can change how the lines draw. Map style sits under the map in two rows a
 Each line has one control that hides it: the Counties (or Cities) and Precincts checkboxes, and the "No outline" fill for district borders. Their widths only style them. The state outline has no other switch, so a width of 0 hides it.
 
 A line is drawn centred on the boundary and antialiased, with the same weight at every angle: a 2px line is 2px of ink whether the border runs straight or on a diagonal. Exports widen every line by half the export's scale (a 3x PNG draws lines at 2x), continuously, so a larger export never has lighter lines. Choices are saved with the app's settings, not with a score preset. "City lines" takes the name of whatever unit the place column holds.
+
+## County layers
+
+Two checkboxes beside Splits, shown only when the map has a County column. Both are line overlays, so either can be on with any fill and with the other overlays. Neither changes a run: they are counted on the interface's side when the map refreshes, from a county x district tally that is advanced from the last plan it saw.
+
+- **Excess splits** outlines each county that touches more districts than it needs: excess = max(0, touching - ceil(county population / ideal)), the count Classic Splitting scores.
+- **County rule** checks the plan against the Texas House county rule, whether or not the run enforces it. Each county with violations is outlined. The pieces that would have to move are hatched in the county's colour and given a thin outline of their own; they get no solid fill, so the district colours stay readable. In a small county, those pieces are every piece but the largest. In a large county, they are the smallest excess pieces plus every crossing piece but the largest one, with no piece counted twice. This layer covers excess splits, so with both on only County rule is drawn, and the legend says so.
+
+Outlines are one fixed width (2.5px on screen) whatever the zoom or count. Only the colour changes: light red for 1, medium red for 2 and deep red for 3 or more, from one constant (`EXCESS_BINS` in `mosaic/excess_splits.py`). Lines are opaque. A legend in the bottom-left corner of the map shows the swatches, the hatch ("piece to move") for County rule, and the total, on an opaque box.
+
+The hatching is drawn into the map's image, like everything else on the map, so light rendering costs no more for it than normal rendering. A single tinted layer was measured as the alternative: about 60 ms per refresh on a 1100x600 North Carolina map, the same as hatching, so hatching is used in both modes.
+
+Views > Excess Splits lists each county with excess (county, population, allowed, touching, excess), with the most excess first, then the largest population. Views > County Rule lists each county with violations: wholly inside, crossing, violations, and the pieces to move as "district N (population)". It also shows the rule's phase and cap when the option is on. In both views, clicking a county zooms the map to it. In County Rule, clicking a piece outlines its district in cyan, and clicking it again clears the outline. Both views refresh on District Info's schedule.
 
 ## Visuals
 

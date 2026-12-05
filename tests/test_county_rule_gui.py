@@ -148,16 +148,27 @@ def test_the_view_lists_each_county_with_violations(loaded):
         assert table                                    # a raw plan has some
         rows = dpg.get_item_children("county_rule_table", 1)
         assert len(rows) == len(table)
-        shown = [[dpg.get_value(cell)
-                  for cell in dpg.get_item_children(row, 1)] for row in rows]
-        worst = max(table, key=lambda row: (row["violations"], -row["county"]))
-        assert shown[0] == [
+        def text(cell):
+            # The county is a selectable (click to zoom), the pieces a group.
+            kind = dpg.get_item_type(cell)
+            if kind.endswith("mvSelectable"):
+                return dpg.get_item_label(cell)
+            if kind.endswith("mvGroup"):
+                return [dpg.get_item_label(p) for p in dpg.get_item_children(cell, 1)]
+            return dpg.get_value(cell)
+
+        shown = [[text(cell) for cell in dpg.get_item_children(row, 1)]
+                 for row in rows]
+        # Most violations first, then most people.
+        worst = max(table, key=lambda row: (row["violations"], row["population"]))
+        assert shown[0][:7] == [
             r.county_names[worst["county"]], f"{worst['population']:,.0f}",
             str(worst["allowed"]), str(worst["touching"]),
             str(worst["inside"]), str(worst["crossing"]),
             str(worst["violations"])]
+        assert shown[0][7] and all(p.startswith("district ") for p in shown[0][7])
         total = sum(row["violations"] for row in table)
-        assert f"V = {total} " in dpg.get_value(app._rule_view_summary)
+        assert f"Total violations {total} " in dpg.get_value(app._rule_view_summary)
         assert total == CR.brute_force_violations(
             plan, r.county_array, r.populations, ideal)
     finally:
