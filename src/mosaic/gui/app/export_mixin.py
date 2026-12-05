@@ -38,6 +38,17 @@ def _export_line_colors() -> dict:
     return default_colors(PALETTES["light"])
 
 
+def export_line_scale(scale: float) -> float:
+    """How much an export at ``scale`` times screen size widens every line.
+
+    Half-rate: doubling the size grows lines by half, not double, so a large
+    export does not over-emphasize its borders. Continuous, not rounded:
+    rounding put 3x and 4x on the same multiplier, so a 4x export's lines
+    were lighter for their size than a 3x one's.
+    """
+    return max(1.0, 1.0 + 0.5 * (float(scale) - 1.0))
+
+
 class ExportMixin:
     """CSV/metric export and map image save (PNG/PDF workers)."""
 
@@ -196,8 +207,7 @@ class ExportMixin:
             # fall back to an auto-named file in output/.
             self._do_export_metrics_to_path(output_dir() / f"{default_name}.csv")
 
-    def _render_map_at_scale(self, scale: float,
-                             state_outline: bool = False) -> Optional[np.ndarray]:
+    def _render_map_at_scale(self, scale: float) -> Optional[np.ndarray]:
         """Re-rasterize the current map at `scale`x resolution, cropped to the
         state's aspect ratio, and return rgba.
 
@@ -246,10 +256,7 @@ class ExportMixin:
                      "fill_opacity"):
             setattr(offscreen, flag, getattr(src, flag))
         offscreen.fast_labels = False  # precise label placement for export
-        offscreen.state_outline = state_outline
-        # Half-rate proportionality: doubling DPI grows lines/labels by ~50%,
-        # not 100%. Keeps high-DPI exports from over-emphasizing borders.
-        offscreen.line_scale = max(1, int(round(1 + 0.5 * (scale - 1))))
+        offscreen.line_scale = export_line_scale(scale)
         # Map style travels with the export. A line the user has not coloured
         # takes the light theme's default, since the page is white whatever
         # the screen's theme is.
@@ -453,7 +460,9 @@ class ExportMixin:
         from mosaic.gui.export_geometry import (
             grouped_geometry,
             is_valid_coverage,
+            line_paths,
             polygon_path,
+            shared_boundary,
             union_geometry,
         )
 
@@ -701,11 +710,10 @@ class ExportMixin:
                         autolim=False)
 
             # ── County borders ────────────────────────────────────────────────
-            # Splits view is about these lines, so it never hides them.
+            # Shown by Counties, or by Splits view, which is about them.
             place_pt = mv.style.width("place") * _PT_PER_PX
-            if mv.splits_view:
-                place_pt = max(place_pt, _PT_PER_PX)
-            if have_county and place_pt > 0:
+            show_places = have_county and (mv.county_overlay or mv.splits_view)
+            if show_places and place_pt > 0:
                 for p in cty_paths.values():
                     if p:
                         # Limits are fixed above. add_artist avoids rescanning
@@ -722,13 +730,27 @@ class ExportMixin:
                                            edgecolor=line_mpl["district"],
                                            linewidth=district_pt))
 
+            # ── County lines along district borders ───────────────────────────
+            # As on screen: drawn again, narrower, down the middle of the
+            # district border wherever the two coincide.
+            if show_places and mv.show_district_lines and district_pt > 0:
+                shared = shared_boundary(dist_geoms, cty_geoms)
+                shared_pt = min(place_pt, 0.5 * district_pt)
+                if shared is not None and shared_pt > 0:
+                    for p in line_paths(shared):
+                        ax.add_artist(PathPatch(p, facecolor="none",
+                                               edgecolor=line_mpl["place"],
+                                               linewidth=shared_pt))
+
             # ── State outline (union of already-dissolved district geoms) ──────
+            outline_pt = mv.style.width("outline") * _PT_PER_PX
             state_geometry = geometry.array if coverage else dist_geoms.array
-            p = polygon_path(union_geometry(state_geometry, coverage))
+            p = (polygon_path(union_geometry(state_geometry, coverage))
+                 if outline_pt > 0 else None)
             if p:
                 ax.add_artist(PathPatch(p, facecolor="none",
-                                       edgecolor=line_mpl["district"],
-                                       linewidth=max(1.2, district_pt * 1.6)))
+                                       edgecolor=line_mpl["outline"],
+                                       linewidth=outline_pt))
 
             # ── District labels ───────────────────────────────────────────────
             if mv.show_labels:
@@ -842,7 +864,7 @@ class ExportMixin:
         from PIL import Image, ImageDraw, ImageFont
         scale = dpi / 96.0
         try:
-            rgba = self._render_map_at_scale(scale, state_outline=True)
+            rgba = self._render_map_at_scale(scale)
             if rgba is None:
                 self.state.update(status_message="Save failed: map not ready.")
                 return

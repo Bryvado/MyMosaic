@@ -4,7 +4,7 @@ from contextlib import contextmanager
 from mosaic import basemap as B
 from mosaic.gui.layout import column_widths, map_box_height
 from mosaic.gui.map_navigation import MAX_ZOOM
-from mosaic.gui.map_style import MAX_WIDTH, default_colors, line_label
+from mosaic.gui.map_style import MAX_WIDTH, MIN_WIDTHS, default_colors, line_label
 
 from ._common import (
     _APP_ICON,
@@ -885,9 +885,12 @@ class SetupMixin:
     def _build_map_style_row(self) -> None:
         """Width and colour for each kind of line, and the fill's opacity.
 
-        Two rows under the map. A width of 0 hides that line; a colour swatch
-        opens a picker. Everything here applies to the screen and to PNG and
-        PDF exports, and is saved in .mosaic/, not in presets.
+        Two rows under the map. Each line is shown or hidden by its own
+        control (Counties, Precincts, the "No outline" fill), so its width
+        here only styles it; the state outline has no other switch, and a
+        width of 0 hides it. A colour swatch opens a picker. Everything
+        here applies to the screen and to PNG and PDF exports, and is
+        saved in .mosaic/, not in presets.
         """
         self._style_width: dict = {}
         self._style_color: dict = {}
@@ -895,14 +898,17 @@ class SetupMixin:
         defaults = default_colors(self.theme.palette)
 
         def line(kind: str, label: str, hint: str) -> None:
+            low = MIN_WIDTHS[kind]
             self._style_label[kind] = self.theme.text(label, "muted")
             self._style_width[kind] = dpg.add_input_float(
-                default_value=self._map_style.width(kind), min_value=0.0,
+                default_value=self._map_style.width(kind), min_value=low,
                 max_value=MAX_WIDTH, min_clamped=True, max_clamped=True,
-                step=0, format="%.1f", width=48, on_enter=False,
-                callback=self._on_map_style)
-            self._tooltip(self._style_width[kind],
-                          f"{hint} Width in pixels, 0 to 8. 0 hides the line.")
+                step=0, format="%.2g" if low else "%.1f", width=48,
+                on_enter=False, callback=self._on_map_style)
+            span = (f"Width in pixels, 0 to {MAX_WIDTH:g}. 0 hides it."
+                    if low == 0 else
+                    f"Width in pixels, {low:g} to {MAX_WIDTH:g}.")
+            self._tooltip(self._style_width[kind], f"{hint} {span}")
             self._style_color[kind] = dpg.add_color_edit(
                 default_value=self._map_style.color(kind, defaults) + (255,),
                 no_inputs=True, no_label=True, no_alpha=True, no_tooltip=True,
@@ -912,12 +918,17 @@ class SetupMixin:
             with dpg.group(horizontal=True):
                 self.theme.text("Map style", "subheading")
                 line("district", "District borders",
-                     "The lines between districts.")
+                     "The lines between districts. The \"No outline\" fill "
+                     "hides them.")
                 line("place", line_label(self._place_unit),
-                     "The lines between places in the place column.")
+                     "The lines between places in the place column. Counties "
+                     "shows them; where one runs along a district border it "
+                     "is drawn down the border's middle.")
             with dpg.group(horizontal=True):
                 line("precinct", "Precinct lines",
-                     "The lines between precincts.")
+                     "The lines between precincts. Precincts shows them.")
+                line("outline", "State outline",
+                     "The edge of the whole map.")
                 self.theme.text("Fill opacity", "muted")
                 self._fill_opacity = dpg.add_slider_int(
                     default_value=int(round(self._fill_opacity_value * 100)),

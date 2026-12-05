@@ -36,17 +36,33 @@ def loaded():
     return view, assignment
 
 
-def _frame(view, assignment, opacity, **flags):
-    # Whole-pixel widths, so every line pixel is solid colour and the tests
-    # can tell a line from fill by its colour alone.
-    view.style = MapStyle(widths={"district": 2.0, "place": 1.0, "precinct": 1.0})
-    view.line_colors = {"district": (0, 0, 0), "place": (180, 180, 180),
-                        "precinct": (255, 0, 255)}
+COLORS = {"district": (0, 0, 0), "place": (180, 180, 180), "precinct": (255, 0, 255)}
+
+
+def _frame(view, assignment, opacity, colors=COLORS, **flags):
+    # Lines are antialiased, so a line's rim blends with the fill under it.
+    # The tests find line pixels with _touched, not by colour. No outline, so
+    # only the line each test turns on is drawn.
+    view.style = MapStyle(widths={"district": 2.0, "place": 2.0, "precinct": 2.0,
+                                  "outline": 0.0})
+    view.line_colors = colors
     for name in ("county_overlay", "precinct_overlay", "show_labels",
                  "district_partisan_overlay", "partisan_overlay"):
         setattr(view, name, flags.get(name, False))
     view.fill_opacity = opacity
     return view.compose_rgba(assignment, 6).astype(np.int32)
+
+
+def _touched(view, assignment, **flags):
+    """Pixels any line reaches: they change when every line changes colour."""
+    black = _frame(view, assignment, 1.0, {k: (0, 0, 0) for k in COLORS}, **flags)
+    white = _frame(view, assignment, 1.0, {k: (255, 255, 255) for k in COLORS}, **flags)
+    return (black != white).any(axis=-1)
+
+
+def _core(frame, touched, rgb):
+    """Line pixels the line covers fully: exactly its colour."""
+    return touched & (frame[..., :3] == rgb).all(axis=-1)
 
 
 def test_fill_fades_toward_the_background(loaded):
@@ -55,8 +71,7 @@ def test_fill_fades_toward_the_background(loaded):
     faded = _frame(view, assignment, 0.4)
     bg = view._bg_color[:3].astype(np.int32)
     inside = view._pixel_map >= 0
-    lines = (solid[..., :3] == 0).all(axis=-1)          # district borders
-    fill = inside & ~lines
+    fill = inside & ~_touched(view, assignment)
     want = np.rint(bg + (solid[fill][:, :3] - bg) * 0.4)
     assert np.abs(faded[fill][:, :3] - want).max() <= 1
     # The page outside the map is untouched.
@@ -67,7 +82,7 @@ def test_district_borders_stay_solid(loaded):
     view, assignment = loaded
     solid = _frame(view, assignment, 1.0)
     faded = _frame(view, assignment, 0.2)
-    borders = (solid[..., :3] == 0).all(axis=-1)
+    borders = _core(solid, _touched(view, assignment), 0)
     assert borders.sum() > 100
     assert (faded[borders][:, :3] == 0).all()
 
@@ -77,7 +92,7 @@ def test_place_lines_stay_solid(loaded):
     plain = _frame(view, assignment, 1.0)
     solid = _frame(view, assignment, 1.0, county_overlay=True)
     faded = _frame(view, assignment, 0.3, county_overlay=True)
-    lines = (solid != plain).any(axis=-1)
+    lines = _core(solid, (solid != plain).any(axis=-1), 180)
     assert lines.sum() > 200
     assert (faded[lines] == solid[lines]).all()
 
@@ -88,8 +103,11 @@ def test_precinct_lines_stay_solid(loaded):
     under = _frame(view, assignment, 0.3)
     over = _frame(view, assignment, 0.3, precinct_overlay=True)
     lines = (over != under).any(axis=-1)
-    assert lines.sum() > 500
-    assert (over[lines][:, :3] == (255, 0, 255)).all()
+    full = _core(over, lines, (255, 0, 255))
+    assert full.sum() > 500
+    # The rest of each line is its antialiased rim: a blend toward magenta.
+    rim = over[lines & ~full][:, :3] - under[lines & ~full][:, :3]
+    assert (rim[:, 0] >= 0).all() and (rim[:, 1] <= 0).all()
 
 
 def test_labels_stay_solid(loaded):
@@ -113,7 +131,7 @@ def test_opacity_applies_to_other_fill_modes(loaded, mode):
     faded = _frame(view, assignment, 0.5, **{mode: True})
     inside = view._pixel_map >= 0
     assert (faded[inside] != solid[inside]).any()
-    lines = (solid[..., :3] == 0).all(axis=-1)
+    lines = _core(solid, _touched(view, assignment, **{mode: True}), 0)
     assert (faded[lines][:, :3] == 0).all()
 
 

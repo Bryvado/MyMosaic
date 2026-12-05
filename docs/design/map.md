@@ -8,8 +8,9 @@ Rules for the map, its basemap, the lines a person can restyle, and the charts t
 2. Basemap water, then roads (`basemap-water`, `basemap-road-minor`, `basemap-road-major`)
 3. The fill: districts, results, demographics, compactness or population deviation
 4. Precinct lines, then city (or county) lines
-5. District borders
-6. Basemap place names, then district labels
+5. District borders; where one runs along a city line, the city line is drawn again down its middle, narrower than the border, so the edge reads as both
+6. The state outline
+7. Basemap place names, then district labels
 
 Borders and labels always sit above the fill so a district is readable with or without the basemap.
 
@@ -25,19 +26,23 @@ The basemap is OpenFreeMap. It serves vector tiles only, with no ready-made imag
 
 ## Map style
 
-People can change how the lines draw. Map style sits under the map as one row and applies to the screen and to exports.
+People can change how the lines draw. Map style sits under the map in two rows and applies to the screen and to exports.
 
 | Control | Default | Range |
 |---|---|---|
-| District borders: width | 2.5px | 0 to 8px |
+| District borders: width | 2.5px | 0.25 to 8px |
 | District borders: colour | `map-district-line` | any |
-| City lines: width | 1.5px | 0 to 8px |
+| City lines: width | 1.5px | 0.25 to 8px |
 | City lines: colour | `map-place-line` | any |
-| Precinct lines: width | 0.5px | 0 to 8px |
+| Precinct lines: width | 0.5px | 0.25 to 8px |
 | Precinct lines: colour | `map-precinct-line` | any |
+| State outline: width | 2.5px | 0 to 8px |
+| State outline: colour | `map-district-line` | any |
 | Fill opacity | 45% with basemap, 100% without | 0 to 100% |
 
-A width of 0 hides that line. Choices are saved with the app's settings, not with a score preset. "City lines" takes the name of whatever unit the place column holds.
+Each line has one control that hides it: the Counties (or Cities) and Precincts checkboxes, and the "No outline" fill for district borders. Their widths only style them. The state outline has no other switch, so a width of 0 hides it.
+
+A line is drawn centred on the boundary and antialiased, with the same weight at every angle: a 2px line is 2px of ink whether the border runs straight or on a diagonal. Exports widen every line by half the export's scale (a 3x PNG draws lines at 2x), continuously, so a larger export never has lighter lines. Choices are saved with the app's settings, not with a score preset. "City lines" takes the name of whatever unit the place column holds.
 
 ## Visuals
 

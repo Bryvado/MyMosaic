@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from queue import Empty, SimpleQueue
 
 from mosaic.gui.map_navigation import FIT_VIEW, MAX_ZOOM, MapViewport
-from mosaic.gui.map_style import KINDS, MAX_WIDTH, MapStyle, default_colors, line_label
+from mosaic.gui.map_style import KINDS, MapStyle, clamp_width, default_colors, line_label
 from mosaic.gui.map_view import MapView
 
 from ._common import (
@@ -706,8 +706,8 @@ class MapMixin:
     def _on_map_style(self):
         """A width field changed."""
         for kind, field in self._style_width.items():
-            value = float(dpg.get_value(field))
-            self._map_style.widths[kind] = min(MAX_WIDTH, max(0.0, value))
+            self._map_style.widths[kind] = clamp_width(
+                kind, dpg.get_value(field))
         self._save_map_style()
         self._redraw_map_now()
 

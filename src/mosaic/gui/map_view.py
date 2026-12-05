@@ -35,7 +35,7 @@ import shapely
 from PIL import Image, ImageDraw, ImageFont
 
 from mosaic.gui.layout import blend_fill
-from mosaic.gui.map_style import MapStyle, stroke
+from mosaic.gui.map_style import MapStyle, boundary_distance, line_reach, paint
 
 log = logging.getLogger("mosaic")
 
@@ -369,7 +369,6 @@ class MapView:
         # True: cheap centroid; False: pole-of-inaccessibility
         self.fast_labels: bool = False
         self.precinct_overlay: bool = False          # faint white precinct boundaries
-        self.state_outline: bool = False             # black outline around the state's geometry
         # Width and colour of district borders, place lines and precinct
         # lines (mosaic.gui.map_style), set from the Map style row. The colours
         # are the theme defaults a line uses until the user picks one.
@@ -685,27 +684,47 @@ class MapView:
         lut[n] = self._bg_color
         return lut
 
-    def _line(self, rgba: np.ndarray, mask: np.ndarray, kind: str,
-              min_width: float = 0.0) -> None:
-        """Stroke one kind of line at its styled width and colour."""
-        width = max(self.style.width(kind), min_width) * self.line_scale
-        stroke(rgba, mask, width, self.style.color(kind, self.line_colors))
+    def _line(self, rgba: np.ndarray, edges, kind: str, *,
+              width: float | None = None, cache: str | None = None) -> None:
+        """Stroke one kind of line over ``edges`` (h, v) at its styled width
+        and colour, or at ``width`` when given.
 
-    def _county_border_mask(self, pm: np.ndarray) -> np.ndarray:
-        """Boolean mask of pixels that lie on county borders."""
+        ``cache`` names a boundary that only changes with the pixel grid, so
+        its distance field is kept and reused while the width fits in it.
+        """
+        width = (self.style.width(kind) if width is None else width) * self.line_scale
+        if width <= 0.0:
+            return
+        reach = line_reach(width)
+        distance = None
+        if cache is not None:
+            kept = self._border_masks.get(("distance", cache))
+            if kept is not None and kept[0] >= reach:
+                distance = kept[1]
+        if distance is None:
+            distance = boundary_distance(edges[0], edges[1], reach)
+            if cache is not None:
+                self._border_masks[("distance", cache)] = (reach, distance)
+        paint(rgba, distance, width, self.style.color(kind, self.line_colors))
+
+    @staticmethod
+    def _label_edges(labels: np.ndarray):
+        """(h, v): the edges between two pixels that both hold a label (>= 0)
+        and hold different ones. Lines are not drawn against the outside."""
+        h = np.zeros(labels.shape, dtype=bool)
+        v = np.zeros(labels.shape, dtype=bool)
+        h[:-1, :] = ((labels[:-1, :] != labels[1:, :])
+                     & (labels[:-1, :] >= 0) & (labels[1:, :] >= 0))
+        v[:, :-1] = ((labels[:, :-1] != labels[:, 1:])
+                     & (labels[:, :-1] >= 0) & (labels[:, 1:] >= 0))
+        return h, v
+
+    def _county_edges(self, pm: np.ndarray):
+        """Edges between pixels in different counties."""
         ca = self._county_array
         nca = len(ca)
-        cmap = np.where(pm >= 0, ca[np.clip(pm, 0, nca - 1)], -1)
-        cbh = cmap[:-1, :] != cmap[1:, :]
-        cbv = cmap[:, :-1] != cmap[:, 1:]
-        vch = (cmap[:-1, :] >= 0) & (cmap[1:, :] >= 0)
-        vcv = (cmap[:, :-1] >= 0) & (cmap[:, 1:] >= 0)
-        # One side of each boundary only: a one-pixel line that stroke() grows
-        # to the width asked for. Marking both sides made every line two wide.
-        cb = np.zeros(pm.shape, dtype=bool)
-        cb[:-1, :] |= cbh & vch
-        cb[:, :-1] |= cbv & vcv
-        return cb
+        return self._label_edges(
+            np.where(pm >= 0, ca[np.clip(pm, 0, nca - 1)], -1))
 
     def _clear_raster_caches(self):
         """Release positions and border masks when replacing the pixel grid."""
@@ -714,8 +733,9 @@ class MapView:
         self._border_counties = None
         self._border_masks = {}
 
-    def _static_border_mask(self, kind):
-        """Build only requested borders; reuse them for this pixel grid.
+    def _static_edges(self, kind):
+        """Edges of a boundary that depends only on the pixel grid (and, for
+        counties, the county ids); built on first use and reused.
 
         Pixel grids are replaced on load, zoom, and resize, never edited in
         place. County IDs are compared with a snapshot to detect value edits.
@@ -730,26 +750,23 @@ class MapView:
             ca = self._county_array
             if not np.array_equal(self._border_counties, ca):
                 self._border_masks.pop(kind, None)
+                self._border_masks.pop(("distance", kind), None)
                 self._border_counties = ca.copy()
         if kind not in self._border_masks:
             if kind == "county":
-                mask = self._county_border_mask(pm)
+                edges = self._county_edges(pm)
             elif kind == "precinct":
-                h = (pm[:-1, :] != pm[1:, :]) & (pm[:-1, :] >= 0) & (pm[1:, :] >= 0)
-                v = (pm[:, :-1] != pm[:, 1:]) & (pm[:, :-1] >= 0) & (pm[:, 1:] >= 0)
-                mask = np.zeros(pm.shape, dtype=bool)
-                mask[:-1, :] |= h
-                mask[:, :-1] |= v
+                edges = self._label_edges(pm)
             elif kind == "state":
                 valid = pm >= 0
-                mask = np.zeros(pm.shape, dtype=bool)
-                mask[:-1, :] |= valid[:-1, :] & ~valid[1:, :]
-                mask[1:, :] |= valid[1:, :] & ~valid[:-1, :]
-                mask[:, :-1] |= valid[:, :-1] & ~valid[:, 1:]
-                mask[:, 1:] |= valid[:, 1:] & ~valid[:, :-1]
+                h = np.zeros(pm.shape, dtype=bool)
+                v = np.zeros(pm.shape, dtype=bool)
+                h[:-1, :] = valid[:-1, :] != valid[1:, :]
+                v[:, :-1] = valid[:, :-1] != valid[:, 1:]
+                edges = (h, v)
             else:
                 raise ValueError(f"Unknown border kind: {kind}")
-            self._border_masks[kind] = mask
+            self._border_masks[kind] = edges
         return self._border_masks[kind]
 
     def draw_blank(self) -> None:
@@ -871,37 +888,46 @@ class MapView:
             self._fill_over_basemap(rgba, base)
 
         # Layer order from docs/design/map.md: precinct lines, then place
-        # lines, then district borders, each at its Map style width and colour.
-        # A width of 0 hides a line whatever its checkbox says.
+        # lines, then district borders, then the state outline, each at its
+        # Map style width and colour. Each line's checkbox (or fill choice)
+        # is what shows or hides it; the state outline, which has none, is
+        # hidden by a width of 0.
 
         # ── Precinct lines ───────────────────────────────────────────────────
         if self.precinct_overlay:
-            self._line(rgba, self._static_border_mask("precinct"), "precinct")
+            self._line(rgba, self._static_edges("precinct"), "precinct",
+                       cache="precinct")
 
         # ── Place (county or city) lines ─────────────────────────────────────
-        if self.splits_view and self._county_array is not None:
-            # Splits view is about these lines, so it never draws them hidden.
-            self._line(rgba, self._static_border_mask("county"), "place",
-                       min_width=1.0)
-        elif self.county_overlay and self._county_array is not None:
-            self._line(rgba, self._static_border_mask("county"), "place")
+        # Splits view is about these lines, so it shows them whether or not
+        # Counties is ticked.
+        places = ((self.splits_view or self.county_overlay)
+                  and self._county_array is not None)
+        if places:
+            self._line(rgba, self._static_edges("county"), "place",
+                       cache="county")
 
         # ── District borders (over precinct boundaries) ──────────────────────
         if self.show_district_lines:
             dist_map = np.where(pm >= 0, assignment[np.clip(pm, 0, n - 1)], -1)
-            bh = dist_map[:-1, :] != dist_map[1:, :]
-            bv = dist_map[:, :-1] != dist_map[:, 1:]
-            vh = (dist_map[:-1, :] >= 0) & (dist_map[1:, :] >= 0)
-            vv = (dist_map[:, :-1] >= 0) & (dist_map[:, 1:] >= 0)
-            border = np.zeros(pm.shape, dtype=bool)
-            border[:-1, :] |= bh & vh
-            border[:, :-1] |= bv & vv
-            self._line(rgba, border, "district")
+            district = self._label_edges(dist_map)
+            self._line(rgba, district, "district")
+            # Where a district border runs along a place line, the place
+            # line is drawn again down its middle, narrower than the border:
+            # the edge reads as both, instead of the border hiding the fact
+            # that a county line is there too.
+            if places:
+                county = self._static_edges("county")
+                shared = (district[0] & county[0], district[1] & county[1])
+                if shared[0].any() or shared[1].any():
+                    self._line(rgba, shared, "place",
+                               width=min(self.style.width("place"),
+                                         0.5 * self.style.width("district")))
 
         # ── State outline (above district borders so it's a clean edge) ──────
-        if self.state_outline:
-            so = self._static_border_mask("state")
-            self._line(rgba, so, "district", min_width=1.0)
+        if self.style.width("outline") > 0.0:
+            self._line(rgba, self._static_edges("state"), "outline",
+                       cache="state")
 
         # ── Basemap place names: above the borders, below district labels ────
         if base is not None:

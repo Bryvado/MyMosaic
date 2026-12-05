@@ -69,3 +69,31 @@ def grouped_geometry(geometry, labels, coverage=False):
     )
     paths = {key: polygon_path(geom) for key, geom in geoms.items()}
     return geoms, paths
+
+
+def shared_boundary(a, b):
+    """Where the boundaries of two groupings of the same area run together:
+    the lines that are both an ``a`` border and a ``b`` border. None when
+    they share none. The outer edge, which every grouping has, is left out."""
+    if len(a) == 0 or len(b) == 0:
+        return None
+    outer = union_geometry(a.array).boundary
+    lines_a = shapely.union_all(a.boundary.array).difference(outer)
+    lines_b = shapely.union_all(b.boundary.array)
+    shared = shapely.line_merge(shapely.intersection(lines_a, lines_b))
+    if shared is None or shared.is_empty:
+        return None
+    return shared
+
+
+def line_paths(geom):
+    """Matplotlib paths for the line parts of ``geom``; points and polygons
+    (an intersection can return either) are skipped."""
+    out = []
+    parts = getattr(geom, "geoms", [geom])
+    for part in parts:
+        if part.geom_type == "LineString" and len(part.coords) > 1:
+            out.append(Path(np.asarray(part.coords)[:, :2]))
+        elif part.geom_type in ("MultiLineString", "GeometryCollection"):
+            out.extend(line_paths(part))
+    return out

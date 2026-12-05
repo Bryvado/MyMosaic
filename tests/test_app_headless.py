@@ -561,9 +561,12 @@ def test_width_and_colour_reach_the_map_and_are_saved(app, style_file):
     try:
         dpg.set_value(app._style_width["district"], 4.0)
         dpg.set_value(app._style_width["precinct"], 0.0)
+        dpg.set_value(app._style_width["outline"], 0.0)
         app._on_map_style()
         assert app.map_view.style.width("district") == 4.0
-        assert app.map_view.style.width("precinct") == 0.0
+        # A precinct line stops at a hairline; the outline goes to 0.
+        assert app.map_view.style.width("precinct") == 0.25
+        assert app.map_view.style.width("outline") == 0.0
         app._on_map_style_color(None, [10, 200, 30, 255], "place")
         assert app.map_view.style.colors["place"] == (10, 200, 30)
         saved = style_file.read_text()
@@ -576,15 +579,18 @@ def test_width_and_colour_reach_the_map_and_are_saved(app, style_file):
     finally:
         app._on_map_style_reset()
     assert app.map_view.style.widths == {"district": 2.5, "place": 1.5,
-                                         "precinct": 0.5}
+                                         "precinct": 0.5, "outline": 2.5}
     assert app.map_view.style.colors["place"] is None
     assert dpg.get_value(app._style_width["district"]) == pytest.approx(2.5)
 
 
-def test_widths_are_limited_to_zero_through_eight(app):
-    for kind in ("district", "place", "precinct"):
+def test_widths_are_limited_to_each_lines_range(app):
+    """Only the state outline goes to 0; the other lines are hidden by their
+    own checkbox or fill choice, so their width stops at a hairline."""
+    want = {"district": 0.25, "place": 0.25, "precinct": 0.25, "outline": 0.0}
+    for kind, low in want.items():
         cfg = dpg.get_item_configuration(app._style_width[kind])
-        assert (cfg["min_value"], cfg["max_value"]) == (0.0, 8.0)
+        assert (cfg["min_value"], cfg["max_value"]) == (low, 8.0)
         assert cfg["min_clamped"] and cfg["max_clamped"]
 
 

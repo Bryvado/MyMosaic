@@ -1,4 +1,4 @@
-"""Map style: three lines, each with its own width and colour."""
+"""Map style: four lines, each with its own width and colour."""
 
 from __future__ import annotations
 
@@ -9,7 +9,17 @@ import numpy as np
 import pytest
 
 from mosaic.gui import map_style
-from mosaic.gui.map_style import MapStyle, default_colors, line_label, singular, stroke
+from mosaic.gui.map_style import (
+    MapStyle,
+    boundary_distance,
+    clamp_width,
+    default_colors,
+    line_label,
+    line_reach,
+    paint,
+    singular,
+    stroke,
+)
 from mosaic.gui.map_view import MapView
 from mosaic.gui.theme import PALETTES
 
@@ -40,30 +50,21 @@ def test_width_zero_draws_nothing():
     assert (rgba == before).all()
 
 
-@pytest.mark.parametrize("width", [1, 2, 3, 5, 8])
-def test_whole_widths_are_that_many_solid_pixels(width):
+@pytest.mark.parametrize("width", [1, 2, 2.5, 3, 5, 8])
+def test_a_line_puts_down_its_width_in_ink_centred(width):
     rgba, mask = _canvas()
     stroke(rgba, mask, width, RED)
     profile = _profile(rgba)
-    assert (profile == 1).sum() == width
-    assert ((profile > 0) & (profile < 1)).sum() == 0
-
-
-def test_a_fractional_width_adds_a_partial_rim():
-    rgba, mask = _canvas()
-    stroke(rgba, mask, 2.5, RED)
-    profile = _profile(rgba)
-    assert (profile == 1).sum() == 2
-    assert sorted(profile[(profile > 0) & (profile < 1)].tolist()) == [0.5]
-    # Total ink is the width asked for.
-    assert profile.sum() == pytest.approx(2.5)
+    assert profile.sum() == pytest.approx(width, abs=0.02)
+    assert (profile == profile[::-1]).all()          # centred on column 10
+    assert profile[10] == 1
 
 
 def test_a_width_under_one_is_one_faint_pixel():
     rgba, mask = _canvas()
     stroke(rgba, mask, 0.5, RED)
     profile = _profile(rgba)
-    assert (profile > 0).sum() == 1 and profile.max() == 0.5
+    assert (profile > 0).sum() == 1 and 0 < profile.max() < 1
 
 
 def test_wider_is_never_lighter():
@@ -82,21 +83,70 @@ def test_alpha_is_left_alone():
     assert (rgba[..., 3] == 200).all()
 
 
+# ── Boundaries ───────────────────────────────────────────────────────────────
+
+def _boundary_ink(labels, width):
+    """Coverage of a line drawn along the edges between labels."""
+    h, v = MapView._label_edges(labels)
+    rgba = np.zeros(labels.shape + (4,), dtype=np.uint8)
+    paint(rgba, boundary_distance(h, v, line_reach(width)), width, (255, 255, 255))
+    return rgba[..., 0] / 255.0
+
+
+def test_a_boundary_line_sits_on_the_edge_not_beside_it():
+    labels = np.zeros((40, 40), dtype=np.int32)
+    labels[20:] = 1
+    column = _boundary_ink(labels, 2.0)[:, 20]
+    assert column[19] == column[20] == pytest.approx(1.0)
+    assert column.sum() == pytest.approx(2.0, abs=0.02)
+
+
+@pytest.mark.parametrize("width", [1.0, 2.5, 5.0])
+def test_a_boundary_line_weighs_the_same_at_every_angle(width):
+    n = 160
+    i, j = np.mgrid[0:n, 0:n]
+    box = (slice(40, 120), slice(40, 120))
+    straight = _boundary_ink((i < n // 2).astype(np.int32), width)[box].sum() / 80
+    diagonal = _boundary_ink((i + j < n).astype(np.int32), width)[box].sum() / (80 * 2 ** 0.5)
+    assert straight == pytest.approx(width, rel=0.02)
+    assert diagonal == pytest.approx(width, rel=0.1)
+
+
+def test_no_boundary_between_a_label_and_nothing():
+    labels = np.full((20, 20), -1, dtype=np.int32)
+    labels[5:15, 5:15] = 0
+    h, v = MapView._label_edges(labels)
+    assert not h.any() and not v.any()
+
+
 # ── MapStyle ─────────────────────────────────────────────────────────────────
 
 def test_defaults_are_the_ones_in_the_design():
     style = MapStyle()
-    assert style.widths == {"district": 2.5, "place": 1.5, "precinct": 0.5}
+    assert style.widths == {"district": 2.5, "place": 1.5, "precinct": 0.5,
+                            "outline": 2.5}
     assert all(style.colors[kind] is None for kind in map_style.KINDS)
     assert map_style.MAX_WIDTH == 8.0
+
+
+def test_only_the_outline_can_be_hidden_by_width():
+    assert map_style.MIN_WIDTHS == {"district": 0.25, "place": 0.25,
+                                    "precinct": 0.25, "outline": 0.0}
+    style = MapStyle(widths={"district": 0.0, "outline": 0.0})
+    assert style.width("district") == 0.25 and style.width("outline") == 0.0
+    assert clamp_width("place", 99) == 8.0
 
 
 def test_default_colours_are_the_design_tokens_for_each_theme():
     dark, light = default_colors(PALETTES["dark"]), default_colors(PALETTES["light"])
     assert dark == {"district": (0xe8, 0xea, 0xf0), "place": (0xdc, 0xc8, 0x6e),
-                    "precinct": (0x96, 0x9c, 0xa8)}
+                    "precinct": (0x96, 0x9c, 0xa8), "outline": (0xe8, 0xea, 0xf0)}
     assert light == {"district": (0x1c, 0x1e, 0x22), "place": (0x8c, 0x5f, 0x00),
-                     "precinct": (0x6e, 0x74, 0x7c)}
+                     "precinct": (0x6e, 0x74, 0x7c), "outline": (0x1c, 0x1e, 0x22)}
+
+
+def test_the_outline_falls_back_to_the_district_colour():
+    assert MapStyle().color("outline", {"district": (1, 2, 3)}) == (1, 2, 3)
 
 
 def test_an_unchosen_colour_follows_the_theme_and_a_chosen_one_does_not():
@@ -109,10 +159,15 @@ def test_an_unchosen_colour_follows_the_theme_and_a_chosen_one_does_not():
 
 def test_style_round_trips_through_its_saved_form():
     style = MapStyle()
-    style.widths.update(district=4.0, precinct=0.0)
+    style.widths.update(district=4.0, outline=0.0)
     style.colors["place"] = (10, 20, 30)
     back = MapStyle.from_json(style.to_json())
     assert back.widths == style.widths and back.colors == style.colors
+
+
+def test_a_line_saved_at_zero_comes_back_at_its_narrowest():
+    back = MapStyle.from_json({"precinct": {"width": 0}})
+    assert back.widths["precinct"] == 0.25
 
 
 @pytest.mark.parametrize("data", [
@@ -155,69 +210,103 @@ def view():
     assignment = np.empty(len(gdf), dtype=np.int32)
     assignment[order] = np.arange(len(gdf)) * 5 // len(gdf)
     raster.line_colors = {"district": (255, 0, 0), "place": (0, 255, 0),
-                          "precinct": (0, 0, 255)}
+                          "precinct": (0, 0, 255), "outline": (255, 255, 0)}
     return raster, assignment
 
 
-def _draw(view, assignment, **widths):
-    view.style = MapStyle(widths={"district": 0.0, "place": 0.0, "precinct": 0.0,
-                                  **widths})
-    view.county_overlay = view.precinct_overlay = True
-    return view.compose_rgba(assignment, 5)[..., :3]
+def _draw(view, assignment, *, districts=True, places=True, precincts=True,
+          colors=None, **widths):
+    view.style = MapStyle(widths={"district": 2.0, "place": 2.0, "precinct": 2.0,
+                                  "outline": 0.0, **widths})
+    view.style.colors.update(colors or {})
+    view.show_district_lines = districts
+    view.county_overlay = places
+    view.precinct_overlay = precincts
+    view.splits_view = False
+    try:
+        return view.compose_rgba(assignment, 5)[..., :3].astype(np.int32)
+    finally:
+        view.show_district_lines = True
+
+
+def _ink(view, assignment, kind, **kw):
+    """Per-pixel coverage of one line: it drawn black, then white."""
+    black = _draw(view, assignment, colors={kind: (0, 0, 0)}, **kw)
+    white = _draw(view, assignment, colors={kind: (255, 255, 255)}, **kw)
+    return (white - black).mean(axis=-1) / 255.0
 
 
 def _count(frame, rgb):
     return int((frame == rgb).all(axis=-1).sum())
 
 
-def test_width_zero_hides_each_line(view):
+@pytest.mark.parametrize("kind, switch", [
+    ("district", "districts"), ("place", "places"), ("precinct", "precincts")])
+def test_each_line_is_hidden_by_its_own_control(view, kind, switch):
     raster, assignment = view
-    frame = _draw(raster, assignment)
-    for rgb in ((255, 0, 0), (0, 255, 0), (0, 0, 255)):
-        assert _count(frame, rgb) == 0
+    assert _ink(raster, assignment, kind).sum() > 100
+    assert _ink(raster, assignment, kind, **{switch: False}).sum() == 0
 
 
-def test_each_line_takes_its_own_colour_and_width(view):
+def test_the_outline_is_hidden_by_width_zero(view):
     raster, assignment = view
-    for kind, rgb in (("district", (255, 0, 0)), ("place", (0, 255, 0)),
-                      ("precinct", (0, 0, 255))):
-        thin = _count(_draw(raster, assignment, **{kind: 1.0}), rgb)
-        thick = _count(_draw(raster, assignment, **{kind: 3.0}), rgb)
-        assert thin > 100, kind
-        assert thick > thin * 1.8, kind
-        # Only this line was drawn.
-        frame = _draw(raster, assignment, **{kind: 1.0})
-        others = {(255, 0, 0), (0, 255, 0), (0, 0, 255)} - {rgb}
-        assert all(_count(frame, other) == 0 for other in others)
+    assert _ink(raster, assignment, "outline", outline=2.0).sum() > 100
+    assert _ink(raster, assignment, "outline", outline=0.0).sum() == 0
+
+
+def test_each_line_takes_its_own_width(view):
+    raster, assignment = view
+    for kind in ("district", "place", "precinct", "outline"):
+        others = {k: 0.25 for k in ("district", "place", "precinct") if k != kind}
+        thin = _ink(raster, assignment, kind, **others, **{kind: 1.0}).sum()
+        thick = _ink(raster, assignment, kind, **others, **{kind: 3.0}).sum()
+        assert thin > 50, kind
+        assert thick > thin * 2.2, kind
 
 
 def test_a_chosen_colour_replaces_the_default(view):
     raster, assignment = view
-    raster.style = MapStyle(widths={"district": 2.0, "place": 0.0, "precinct": 0.0})
-    raster.style.colors["district"] = (12, 34, 56)
-    frame = raster.compose_rgba(assignment, 5)[..., :3]
+    frame = _draw(raster, assignment, places=False, precincts=False,
+                  colors={"district": (12, 34, 56)})
     assert _count(frame, (12, 34, 56)) > 100 and _count(frame, (255, 0, 0)) == 0
 
 
-def test_district_borders_draw_over_place_lines_over_precinct_lines(view):
+def test_district_borders_draw_over_precinct_lines(view):
     """Layer order from docs/design/map.md."""
     raster, assignment = view
-    frame = _draw(raster, assignment, district=3.0, place=3.0, precinct=3.0)
-    only_place = _draw(raster, assignment, place=3.0)
-    only_district = _draw(raster, assignment, district=3.0)
-    red = (only_district == (255, 0, 0)).all(axis=-1)
-    green = (only_place == (0, 255, 0)).all(axis=-1)
-    assert (frame[red] == (255, 0, 0)).all()            # nothing covers districts
-    assert (frame[green & ~red] == (0, 255, 0)).all()   # precincts do not cover places
+    alone = _draw(raster, assignment, places=False, precincts=False)
+    both = _draw(raster, assignment, places=False)
+    red = (alone == (255, 0, 0)).all(axis=-1)
+    assert red.sum() > 100
+    assert (both[red] == (255, 0, 0)).all()
+
+
+def test_a_place_line_shows_down_the_middle_of_a_district_border(view):
+    """Where a district border follows a county line, both read."""
+    raster, assignment = view
+    frame = _draw(raster, assignment, district=4.0, place=1.5, precincts=False)
+    no_places = _draw(raster, assignment, district=4.0, places=False, precincts=False)
+    red = (no_places == (255, 0, 0)).all(axis=-1)
+    # Some fully red border pixels now carry the place colour.
+    greenish = red & (frame[..., 1] > 100)
+    assert greenish.sum() > 20
+    # And the border still shows either side of it.
+    assert ((frame == (255, 0, 0)).all(axis=-1) & red).sum() > red.sum() * 0.3
 
 
 def test_exports_scale_every_line(view):
     raster, assignment = view
-    one = _count(_draw(raster, assignment, district=1.0), (255, 0, 0))
-    raster.line_scale = 3
-    three = _count(_draw(raster, assignment, district=1.0), (255, 0, 0))
+    one = _ink(raster, assignment, "district", places=False, precincts=False).sum()
+    raster.line_scale = 2.0
+    two = _ink(raster, assignment, "district", places=False, precincts=False).sum()
     raster.line_scale = 1.0
-    assert three > one * 1.8
+    assert two == pytest.approx(one * 2, rel=0.1)
+
+
+def test_export_line_scale_is_continuous():
+    from mosaic.gui.app.export_mixin import export_line_scale
+    scales = [export_line_scale(s) for s in (0.5, 1, 2, 3, 4, 6)]
+    assert scales == [1.0, 1.0, 1.5, 2.0, 2.5, 3.5]
 
 
 def test_exports_take_the_style_and_light_colours():
