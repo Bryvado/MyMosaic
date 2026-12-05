@@ -266,7 +266,6 @@ _DIR_TO_MODE = {"Fair": "fair", "D": "favor_dem", "R": "favor_rep"}
 #
 # (combo label, MapView attribute, data this fill requires)
 _FILL_NONE = "None (District)"
-_FILL_NO_OUTLINE = "District (No Outline)"
 _FILL_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("Results - Precinct",      "partisan_overlay",             "elections"),
     ("Results - District",      "district_partisan_overlay",    "elections"),
@@ -681,7 +680,6 @@ __all__ = [
     "_SeriesBuffer",
     "_DIR_TO_MODE",
     "_FILL_NONE",
-    "_FILL_NO_OUTLINE",
     "_FILL_OPTIONS",
     "_FILL_NEEDS",
     "_FILL_ATTRS",

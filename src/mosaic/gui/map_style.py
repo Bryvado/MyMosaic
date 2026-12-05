@@ -6,7 +6,7 @@ outline -- each with a width up to 8 pixels and a colour. Defaults are in
 docs/design/map.md.
 
 Each line has exactly one control that hides it: the Counties and Precincts
-checkboxes, the "No outline" fill for district borders, and a width of 0 for
+checkboxes, the District lines checkbox, and a width of 0 for
 the state outline, which has no other switch. So only the outline's width
 goes down to 0; the others stop at ``MIN_WIDTHS``.
 
