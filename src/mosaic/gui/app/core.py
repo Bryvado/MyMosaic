@@ -135,6 +135,10 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         self._reweight_seen = None
         self._reweight_published = None
         self._reweight_at = 0.0
+        # Whether the last tick saw a run in flight (its end clears the
+        # above), and the thread Start launched for the config it recorded.
+        self._reweight_live = False
+        self._reweight_owner = None
         self._run_locked = None
         # y-axis tag -> the reweight markers last drawn on that chart.
         self._marks_drawn: dict = {}
