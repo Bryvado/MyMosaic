@@ -453,6 +453,50 @@ def test_the_layers_do_not_change_a_seeded_run(loaded, light):
     assert off[2:] == on[2:], "the accepted moves changed"
 
 
+def test_a_run_not_started_from_the_controls_is_not_reweighted_to_them(loaded):
+    """The cause of the seeded run above changing between two tries.
+
+    A run driven directly is handed a ScoreConfig the controls do not show.
+    The live-reweight tick used to read that difference as an edit and, once
+    its debounce expired, switch the chain to the controls' weights -- at an
+    iteration set by the wall clock, so the same seed gave different plans on
+    a busy machine. Only an edit made during the run is published.
+    """
+    from mosaic.scoring import ScoreConfig
+    app = loaded
+    state = app.state
+    status = state.status
+    w = app._w_holistic_compactness
+    weight = dpg.get_value(w)
+    wait = app._REWEIGHT_DEBOUNCE + 0.05
+
+    def tick_twice():
+        app._tick_live_reweight()
+        time.sleep(wait)
+        app._tick_live_reweight()
+
+    try:
+        state.reset_run()
+        state.update(score_config=ScoreConfig(weight_holistic_compactness=50.0),
+                     status=AlgorithmStatus.RUNNING)
+        assert app._build_score_config() != state.score_config
+        tick_twice()
+        assert state.pending_score_config is None, (
+            "the controls' weights were pushed onto a run they did not start")
+        # An edit made while the run is in flight is still published.
+        dpg.set_value(w, weight + 7)
+        tick_twice()
+        tick_twice()
+        pending = state.pending_score_config
+        assert pending is not None, "an edit during the run was not published"
+        assert pending == app._build_score_config()
+    finally:
+        dpg.set_value(w, weight)
+        state.update(status=status)
+        app._tick_live_reweight()
+        state.reset_run()
+
+
 def test_the_legend_and_views_are_opaque_in_light_rendering(loaded):
     app = loaded
     was_light = app._light_rendering

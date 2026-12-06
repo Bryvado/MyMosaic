@@ -140,9 +140,10 @@ class RunnerMixin:
         # could not start leaves no snapshot.
         self._save_history_snapshot("run")
         # The chain starts from exactly what was just captured, so there is no
-        # edit outstanding against it.
+        # edit outstanding against it: the captured config is what later
+        # edits are measured from.
         self._reweight_seen = None
-        self._reweight_published = None
+        self._reweight_published = self.state.score_config
         self._reweight_at = 0.0
         self._clear_all_series()
         self.state.reset_run()
@@ -150,6 +151,7 @@ class RunnerMixin:
         self.algorithm_thread = threading.Thread(
             target=self.runner.run_algorithm, daemon=True, name="algo",
         )
+        self._reweight_owner = self.algorithm_thread
         self.algorithm_thread.start()
 
     # ── Live reweighting ──────────────────────────────────────────────────────
@@ -205,14 +207,33 @@ class RunnerMixin:
         returns at once unless a single run is in flight.
         """
         if not self._live_run_active():
+            # Forget the run's config once it is over -- not before it starts:
+            # Start records it here while the chain is still partitioning, and
+            # an edit made in that time is an edit like any other.
+            if self._reweight_live:
+                self._reweight_live = False
+                self._reweight_published = None
+                self._reweight_owner = None
             self._reweight_seen = None
-            self._reweight_published = None
             self._reweight_at = 0.0
             return
         config = self._build_score_config()
-        live = (self._reweight_published if self._reweight_published is not None
-                else self.state.score_config)
-        if config == live:
+        self._reweight_live = True
+        owner = self._reweight_owner
+        if (self._reweight_published is None
+                or (owner is not None and not owner.is_alive())):
+            # No config recorded for this run, or one left by a Start whose
+            # run has ended. This run was handed its config by its caller
+            # (one driven directly, as the tests do), not by these controls,
+            # so what the controls hold now is not an edit to it: it is the
+            # point edits are measured from. Publishing the difference instead
+            # would switch the chain's objective at whatever iteration the
+            # debounce happened to expire on, so a seeded run would depend on
+            # how fast the machine was and stop being replayable.
+            self._reweight_published = config
+            self._reweight_owner = None
+            return
+        if config == self._reweight_published:
             self._reweight_seen = None
             self._reweight_at = 0.0
             return
