@@ -902,7 +902,7 @@ class AlgorithmRunner:
                     f"{iteration} (max dev {current_ps.pop_dev_max:.3f}%)"
                 )
                 if rule is not None:
-                    _rule_reclassify()
+                    _rule_check_reach()
 
         worse_window: deque[int] = deque(maxlen=_ACCEPTANCE_WINDOW)
         # Opened once the first plan is scored (the term list comes from it);
@@ -1043,11 +1043,13 @@ class AlgorithmRunner:
                     log.warning("Texas House county rule needs a County "
                                 "column; running without it.")
                 else:
-                    # Classified at the run's tolerance; again whenever the
-                    # Tolerance Ratchet tightens it (_rule_reclassify).
+                    # Classified at the rule's legal variation, fixed for the
+                    # run; the run's tolerance (and the Tolerance Ratchet)
+                    # only governs moves.
+                    _legal = float(rule_config.legal_variation)
                     tally = CR.RuleTally(self.county_array, self.populations,
                                          num_districts, ideal_pop,
-                                         active_tolerance, assignment)
+                                         _legal, assignment)
                     _best_V = tally.V
                     rule = CR.RuleSchedule(
                         rule_config, max_iterations,
@@ -1056,12 +1058,14 @@ class AlgorithmRunner:
                     _counts = np.bincount(tally.kind, minlength=3)
                     log.info(
                         "County rule: %d exact-fit, %d small and %d surplus "
-                        "counties at %.2f%% tolerance.",
+                        "counties at +/-%.2f%% legal variation (run "
+                        "tolerance %.2f%%).",
                         _counts[CR.EXACT], _counts[CR.SMALL],
-                        _counts[CR.SURPLUS], active_tolerance * 100)
+                        _counts[CR.SURPLUS], _legal * 100,
+                        active_tolerance * 100)
                     self.state.update(rule_ramp_iter=rule.ramp_iter,
                                       rule_lock_iter=rule.lock_iter,
-                                      rule_tolerance=active_tolerance)
+                                      rule_legal=_legal)
                     if rule.start_locked:
                         log.info("County rule: the starting plan has no "
                                  "violations, so the run begins in Lock.")
@@ -1085,27 +1089,26 @@ class AlgorithmRunner:
                                       rule_cap=rule.cap, rule_limit=rule.limit,
                                       rule_rejects=rule.rejects)
 
-            def _rule_reclassify() -> None:
-                """The Tolerance Ratchet changed t: classify the counties
-                again, and count the best plan again under the new classes."""
-                nonlocal _best_V
-                before = tally.V
-                tally.reclassify(active_tolerance)
-                self.state.update(rule_tolerance=active_tolerance)
-                if tally.V != before:
-                    log.info("County rule: reclassified at %.3f%% tolerance; "
-                             "V %d -> %d", active_tolerance * 100, before,
-                             tally.V)
-                rule.took(tally.V)
-                with self.state._lock:
-                    best = self.state.best_assignment
-                if best is not None:
-                    _best_V = CR.count_violations(
-                        best, self.county_array, self.populations,
-                        num_districts, ideal_pop, active_tolerance)
-                    if rule.ranked:
-                        self.state.update(best_rule_V=_best_V)
-                _publish_rule()
+            _rule_unreached: set = set()
+
+            def _rule_check_reach() -> None:
+                """Warn about exact fit counties the run's tolerance cannot
+                divide into any N in F: at the start, and again for any a
+                Tolerance Ratchet step adds. The classes do not change."""
+                items = CR.unreachable(tally.county_pops, ideal_pop,
+                                       tally.legal, active_tolerance)
+                new = [it for it in items if it[0] not in _rule_unreached]
+                if not new:
+                    return
+                _rule_unreached.update(c for c, _r, _f in new)
+                self.state.update(rule_unreachable=tuple(sorted(
+                    _rule_unreached)))
+                log.warning("County rule at %.3f%% run tolerance: %s",
+                            active_tolerance * 100,
+                            CR.unreachable_text(new, self.county_names))
+
+            if rule is not None:
+                _rule_check_reach()
 
             def _rule_phase_end(phase: str, at: int) -> None:
                 """Note V as ``phase`` ends, for the run's report."""
@@ -1350,7 +1353,7 @@ class AlgorithmRunner:
                 if rule is not None and best_assignment is not None:
                     _best_V = CR.count_violations(
                         best_assignment, self.county_array, self.populations,
-                        num_districts, ideal_pop, active_tolerance)
+                        num_districts, ideal_pop, tally.legal)
                 if (current_ps.total < best_total
                         if rule is None or not rule.ranked else
                         (tally.V, current_ps.total) < (_best_V, best_total)):

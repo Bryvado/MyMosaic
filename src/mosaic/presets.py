@@ -102,10 +102,13 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
                  "clamp": (4.0, None), "damping": (0.5, None)},
     # Texas House county rule (mosaic.county_rule). A schedule too. The two
     # phase points are percentages of the run; start_weight 0 is automatic
-    # and end_weight is a multiple of the start weight.
+    # and end_weight is a multiple of the start weight. legal_variation_pct
+    # (+/- per district) classifies the counties; the run's own tolerance
+    # is stored with the run settings, not here.
     "county_rule": {"enabled": (False, None), "ramp_start_pct": (30, None),
                     "lock_pct": (70, None), "start_weight": (0.0, None),
-                    "end_weight": (50.0, None)},
+                    "end_weight": (50.0, None),
+                    "legal_variation_pct": (5.0, None)},
 }
 
 
@@ -139,6 +142,7 @@ NUMERIC_BOUNDS = {
     ("county_rule", "lock_pct"): (0, 100),
     ("county_rule", "start_weight"): (0.0, math.inf),
     ("county_rule", "end_weight"): (1.0, math.inf),
+    ("county_rule", "legal_variation_pct"): (0.0, 50.0),
 }
 
 
@@ -272,7 +276,8 @@ def run_settings(preset: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 ramp_start=cr["ramp_start_pct"] / 100.0,
                 lock=cr["lock_pct"] / 100.0,
                 weight_start=float(cr["start_weight"]),
-                weight_end=float(cr["end_weight"]))}
+                weight_end=float(cr["end_weight"]),
+                legal_variation=float(cr["legal_variation_pct"]) / 100.0)}
 
 
 def to_score_config(preset: dict[str, dict[str, Any]], **overrides: Any) -> ScoreConfig:

@@ -50,10 +50,12 @@ def test_off_by_default_and_the_controls_fold_away(app):
     assert dpg.get_value(app._rule_lock) == 70
     assert dpg.get_value(app._rule_weight_start) == 0.0
     assert dpg.get_value(app._rule_weight_end) == 50.0
+    assert dpg.get_value(app._rule_legal) == pytest.approx(5.0)
     assert default_preset()["county_rule"]["enabled"] is False
+    assert default_preset()["county_rule"]["legal_variation_pct"] == 5.0
     # Run-level settings: locked while a run is in flight.
     for attr in ("_rule_enabled", "_rule_ramp", "_rule_lock",
-                 "_rule_weight_start", "_rule_weight_end"):
+                 "_rule_weight_start", "_rule_weight_end", "_rule_legal"):
         assert attr in app._RUN_LOCKED_WIDGETS
 
 
@@ -74,7 +76,7 @@ def test_the_option_reaches_the_run_presets_and_snapshots(loaded):
     preset = default_preset()
     preset["county_rule"] = {"enabled": True, "ramp_start_pct": 20,
                              "lock_pct": 60, "start_weight": 1.5,
-                             "end_weight": 80.0}
+                             "end_weight": 80.0, "legal_variation_pct": 7.5}
     try:
         app._apply_preset(preset)
         assert dpg.get_value(app._rule_enabled) is True
@@ -85,7 +87,7 @@ def test_the_option_reaches_the_run_presets_and_snapshots(loaded):
         assert app._capture_run_settings()
         assert app.state.county_rule == CR.CountyRuleConfig(
             enabled=True, ramp_start=0.2, lock=0.6, weight_start=1.5,
-            weight_end=80.0)
+            weight_end=80.0, legal_variation=0.075)
         # Without a County column the option cannot be on.
         county = app.runner.county_array
         app.runner.county_array = None
@@ -142,7 +144,7 @@ def test_the_view_lists_each_county_with_violations(loaded):
         app._rule_view_sig = None
         app._update_county_rule_view()
         ideal = r.populations.sum() / k
-        tol = app._rule_tolerance()
+        tol = app._rule_legal_variation()
         table = CR.county_table(plan, r.county_array, r.populations, k, ideal,
                                 tol)
         assert table                                    # a raw plan has some
@@ -225,7 +227,7 @@ def test_the_status_window_headline_histogram_and_bars(loaded):
             app.run_frame()
         app._rule_status_sig = None
         app._update_county_rule_status()
-        tol = app._rule_tolerance()
+        tol = app._rule_legal_variation()
         tally = CR.RuleTally(r.county_array, r.populations, k,
                              r.populations.sum() / k, tol, plan)
         assert tally.V > 0
@@ -350,3 +352,71 @@ def test_the_window_layer_and_view_do_not_change_a_rule_run(loaded, light):
     assert np.array_equal(closed[0], shown[0]), "the final plan changed"
     assert np.array_equal(closed[1], shown[1]), "the best plan changed"
     assert closed[2:] == shown[2:], "the accepted moves changed"
+
+
+def test_a_run_tolerance_too_tight_for_an_exact_fit_is_warned(loaded):
+    """Nine districts: Mecklenburg and Wake are exact fits of one district
+    at the 5% legal variation, but neither is within 1% of ideal. The
+    warning under Legal variation, and the County Rule view's header, say
+    the rule cannot reach zero; a looser run tolerance clears it, and the
+    classes do not move with the run tolerance."""
+    from mosaic.recom import create_initial_partition
+    app = loaded
+    r = app.runner
+    k = 9
+    names = r.county_names
+    saved = (dpg.get_value(app._num_districts), dpg.get_value(app._tolerance),
+             app.state.get("current_assignment", "num_districts"))
+    try:
+        dpg.set_value(app._rule_enabled, True)
+        app._on_county_rule_toggle()
+        dpg.set_value(app._num_districts, k)
+        dpg.set_value(app._tolerance, 1.0)
+        app._update_county_rule()
+        assert dpg.is_item_shown(app._rule_reach_warning)
+        warning = dpg.get_value(app._rule_reach_warning)
+        listed = app.rule_unreachable()
+        assert len(listed) == 2
+        for c, _r, f in listed:
+            assert names[c] in warning and f == [1]
+        assert "cannot reach zero" in warning
+        assert "legal variation 5.00%" in warning
+
+        # The view's header: the legal variation, the run tolerance, and
+        # the same warning.
+        plan = create_initial_partition(r.graph, r.populations, k, 0.05,
+                                        seed=3).astype(np.int32)
+        app.state.update(current_assignment=plan, num_districts=k)
+        dpg.set_value(app._panel_rule_item, True)
+        app._on_panel_rule_toggle()
+        app._rule_view_sig = None
+        app._update_county_rule_view()
+        header = dpg.get_value(app._rule_view_summary)
+        assert "legal variation +/-5.00%" in header
+        assert "run tolerance 1.00%" in header
+        assert "cannot reach zero" in header
+        # Classes from the legal variation: the view's V is the one counted
+        # at 5% whatever the run tolerance.
+        ideal = r.populations.sum() / k
+        tally = app._county_tally_for(plan, k)
+        assert tally.V == CR.count_violations(
+            plan, r.county_array, r.populations, k, ideal, 0.05)
+
+        # At a 5% run tolerance every exact fit can be divided: no warning.
+        dpg.set_value(app._tolerance, 5.0)
+        app._update_county_rule()
+        assert not dpg.is_item_shown(app._rule_reach_warning)
+        assert app._county_tally_for(plan, k).V == tally.V
+        app._rule_view_sig = None
+        app._update_county_rule_view()
+        assert "cannot reach zero" not in dpg.get_value(app._rule_view_summary)
+    finally:
+        dpg.set_value(app._panel_rule_item, False)
+        app._on_panel_rule_toggle()
+        dpg.set_value(app._num_districts, saved[0])
+        dpg.set_value(app._tolerance, saved[1])
+        app.state.update(current_assignment=saved[2][0],
+                         num_districts=saved[2][1])
+        app._apply_preset(default_preset())
+        app._update_county_rule()
+    assert not dpg.is_item_shown(app._rule_reach_warning)
