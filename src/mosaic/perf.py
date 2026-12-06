@@ -92,7 +92,7 @@ def _columns() -> list[str]:
             # Texas House county rule; blank when the option is off.
             # rule_rejects counts the window's refusals, like every other
             # count in the row.
-            "rule_phase", "rule_V", "rule_rejects"]
+            "rule_phase", "rule_V", "rule_cap", "rule_rejects"]
     for m in MOVES:
         cols += [f"{m}_proposed", f"{m}_valid", f"{m}_accepted", f"{m}_s",
                  f"{m}_invalid_s", f"{m}_ms"]
@@ -368,7 +368,8 @@ class PerfLog:
     def row(self, *, iteration: int = 0, temperature=None,
             active_tolerance=None, flip_p=None, score=None, best_score=None,
             accept_rate=None, cut_edges=None, history=None,
-            rule_phase=None, rule_V=None, rule_rejects=None) -> None:
+            rule_phase=None, rule_V=None, rule_cap=None,
+            rule_rejects=None) -> None:
         """Close the window with one CSV row and start the next.
 
         The gauges are whatever the run can say about itself right now;
@@ -399,6 +400,7 @@ class PerfLog:
             "flip_p": flip_p,
             "rule_phase": rule_phase,
             "rule_V": rule_V,
+            "rule_cap": rule_cap,
             "rule_rejects": (None if rule_rejects is None
                              else rule_rejects - self._rule_rejects),
             "score_calls": self._score_calls,

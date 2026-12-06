@@ -397,6 +397,9 @@ class MapView:
         # a 1100x600 North Carolina map), and hatching is kept in both modes.
         self.piece_style: str = "hatch"
         self.excess_source = None
+        # County indices the County rule layer is narrowed to (a bar of the
+        # County Rule Status histogram), or None for every county.
+        self.rule_filter = None
         # A district picked from the County Rule view, outlined in cyan.
         self.selected_district: Optional[int] = None
         self._pending_legend = None
@@ -835,10 +838,13 @@ class MapView:
                 self._paint_edges(rgba, self._region_edges(county, flagged),
                                   width, rgb)
 
-    def _draw_pieces(self, rgba, assignment, tally) -> None:
+    def _draw_pieces(self, rgba, assignment, tally, keep=None) -> None:
         """Each offending piece: hatched (or tinted) in its county's colour
-        over the fill, and a thin outline of its own."""
+        over the fill, and a thin outline of its own. ``keep`` (per county)
+        limits it to some counties."""
         pieces = tally.pieces()
+        if keep is not None:
+            pieces = pieces & keep[:, None]
         if not pieces.any():
             return
         # Per precinct first, then one lookup per pixel.
@@ -881,12 +887,24 @@ class MapView:
             return
         county = self._pixel_counties()
         if self.rule_overlay:
+            keep = None
+            viol = tally.violations
+            notes = []
+            if self.rule_filter is not None:
+                keep = np.zeros(len(viol), dtype=bool)
+                idx = [c for c in self.rule_filter if 0 <= c < len(viol)]
+                keep[idx] = True
+                viol = np.where(keep, viol, 0)
+                notes.append(f"Showing {int((viol > 0).sum())} of "
+                             f"{int((tally.violations > 0).sum())} counties")
             if tally.V > 0:
-                self._draw_pieces(rgba, assignment, tally)
-                self._outline_counties(rgba, county, tally.violations)
+                self._draw_pieces(rgba, assignment, tally, keep)
+                self._outline_counties(rgba, county, viol)
+            if self.excess_overlay:
+                notes.append("Excess splits not drawn")
             self._pending_legend = dict(
-                total_text=f"Total violations {tally.V}", pieces=True,
-                note="Includes excess splits" if self.excess_overlay else None)
+                total_text=f"V = {tally.V}", pieces=True,
+                note="; ".join(notes) or None)
         else:
             total = int(tally.excess.sum())
             if total > 0:

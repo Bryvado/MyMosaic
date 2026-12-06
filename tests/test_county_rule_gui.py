@@ -142,9 +142,9 @@ def test_the_view_lists_each_county_with_violations(loaded):
         app._rule_view_sig = None
         app._update_county_rule_view()
         ideal = r.populations.sum() / k
-        table = [row for row in CR.county_table(
-            plan, r.county_array, r.populations, k, ideal)
-            if row["violations"]]
+        tol = app._rule_tolerance()
+        table = CR.county_table(plan, r.county_array, r.populations, k, ideal,
+                                tol)
         assert table                                    # a raw plan has some
         rows = dpg.get_item_children("county_rule_table", 1)
         assert len(rows) == len(table)
@@ -161,17 +161,192 @@ def test_the_view_lists_each_county_with_violations(loaded):
                  for row in rows]
         # Most violations first, then most people.
         worst = max(table, key=lambda row: (row["violations"], row["population"]))
-        assert shown[0][:7] == [
+        assert shown[0][:9] == [
             r.county_names[worst["county"]], f"{worst['population']:,.0f}",
-            str(worst["allowed"]), str(worst["touching"]),
-            str(worst["inside"]), str(worst["crossing"]),
-            str(worst["violations"])]
-        assert shown[0][7] and all(p.startswith("district ") for p in shown[0][7])
+            f"{worst['ratio']:.2f}", worst["class"],
+            "-" if worst["kind"] == CR.SMALL else str(worst["need"]),
+            str(worst["inside"]), str(worst["touching"]),
+            str(worst["crossing"]), str(worst["violations"])]
+        assert shown[0][9] and all(p.startswith("district ") for p in shown[0][9])
         total = sum(row["violations"] for row in table)
         assert f"Total violations {total} " in dpg.get_value(app._rule_view_summary)
         assert total == CR.brute_force_violations(
-            plan, r.county_array, r.populations, ideal)
+            plan, r.county_array, r.populations, ideal, tol)
     finally:
         dpg.set_value(app._panel_rule_item, False)
         app._on_panel_rule_toggle()
         app.state.update(current_assignment=saved[0], num_districts=saved[1])
+
+
+# ── County Rule Status ───────────────────────────────────────────────────────
+
+def _plan(app, k=14):
+    from mosaic.recom import create_initial_partition
+    r = app.runner
+    return create_initial_partition(r.graph, r.populations, k, 0.045,
+                                    seed=3).astype(np.int32)
+
+
+def _option(app, on: bool) -> None:
+    dpg.set_value(app._rule_enabled, on)
+    app._on_county_rule_toggle()
+
+
+def test_the_status_window_comes_and_goes_with_the_option(loaded):
+    app = loaded
+    assert not dpg.is_item_shown("panel_rule_status")
+    assert not dpg.get_item_configuration(
+        app._panel_rule_status_item)["enabled"]
+    try:
+        _option(app, True)
+        assert dpg.is_item_shown("panel_rule_status")
+        # It can be closed and opened again from the Views menu.
+        dpg.set_value(app._panel_rule_status_item, False)
+        app._on_panel_rule_status_toggle()
+        assert not dpg.is_item_shown("panel_rule_status")
+        dpg.set_value(app._panel_rule_status_item, True)
+        app._on_panel_rule_status_toggle()
+        assert dpg.is_item_shown("panel_rule_status")
+    finally:
+        _option(app, False)
+    assert not dpg.is_item_shown("panel_rule_status")
+
+
+def test_the_status_window_headline_histogram_and_bars(loaded):
+    app = loaded
+    r = app.runner
+    k = 14
+    plan = _plan(app, k)
+    saved = app.state.get("current_assignment", "num_districts")
+    try:
+        app.state.update(current_assignment=plan, num_districts=k)
+        _option(app, True)
+        for _ in range(3):
+            app.run_frame()
+        app._rule_status_sig = None
+        app._update_county_rule_status()
+        tol = app._rule_tolerance()
+        tally = CR.RuleTally(r.county_array, r.populations, k,
+                             r.populations.sum() / k, tol, plan)
+        assert tally.V > 0
+        assert dpg.get_value(app._rule_status_v) == f"V {tally.V:,}"
+        assert dpg.is_item_shown(app._rule_status_ideal)
+        assert app.rule_headline(0) == "meets rule"
+        want = CR.violation_histogram(tally.viol, tally.contested())
+        assert [len(b) for b in app._rule_bins] == want
+        n = int(tally.contested().sum())
+        assert dpg.get_value(app._rule_hist_caption) == (
+            f"{n} contested counties")
+        total, over, under = app.total_deviation(plan, r.populations, k)
+        assert total == pytest.approx(over + under)
+        assert f"{total:.2f}%" in dpg.get_value(app._rule_status_dev)
+        # Bars: counts above them, the ideal bar neutral, the rest the red
+        # ramp.
+        from mosaic.excess_splits import EXCESS_BINS
+        assert app._bar_color(2) == EXCESS_BINS[1][2]
+        assert app._bar_color(0) not in [rgb for *_x, rgb in EXCESS_BINS]
+        # Hovering a bar lists its counties.
+        bar = next(i for i in (1, 2, 3) if want[i])
+        app._rule_bar_hover = None
+        app.rule_bar_hover(bar)
+        tip = dpg.get_value(app._rule_hist_tip)
+        assert all(r.county_names[c] in tip for c in app._rule_bins[bar][:5])
+        # Clicking it turns the layer on, narrowed to those counties.
+        app.rule_bar_click(bar)
+        assert dpg.get_value(app._rule_overlay) is True
+        assert app.map_view.rule_filter == set(app._rule_bins[bar])
+        frame = app.map_view.compose_rgba(plan, k)
+        assert frame is not None
+        dpg.set_value(app._rule_overlay, False)
+        app._on_rule_overlay_toggle()
+        assert app.map_view.rule_filter is None
+    finally:
+        _option(app, False)
+        dpg.set_value(app._rule_overlay, False)
+        app._on_rule_overlay_toggle()
+        app.state.update(current_assignment=saved[0], num_districts=saved[1])
+
+
+def test_the_assignments_export_carries_the_county_table(loaded, tmp_path):
+    app = loaded
+    plan = _plan(app)
+    saved = app.state.get("current_assignment", "num_districts")
+    try:
+        app.state.update(current_assignment=plan, num_districts=14)
+        out = tmp_path / "plan.csv"
+        assert app._write_county_rule_sidecar(plan, out) is None   # off
+        _option(app, True)
+        side = app._write_county_rule_sidecar(plan, out)
+        assert side == tmp_path / "plan.county_rule.csv"
+        import csv
+        rows = list(csv.DictReader(open(side, encoding="utf-8")))
+        want = app.rule_table_rows(plan)
+        assert len(rows) == len(want) > 0
+        assert rows[0]["county"] == want[0]["county"]
+        assert int(rows[0]["violations"]) == want[0]["violations"]
+        assert sum(int(x["violations"]) for x in rows) == sum(
+            w["violations"] for w in want)
+    finally:
+        _option(app, False)
+        app.state.update(current_assignment=saved[0], num_districts=saved[1])
+
+
+def _rule_run(app, iterations=500):
+    import threading
+
+    from mosaic.scoring import ScoreConfig
+    state = app.state
+    state.reset_run()
+    state.update(
+        num_districts=14, pop_tolerance=0.045, max_iterations=iterations,
+        seed=5, shapefile_path=str(SHAPEFILE),
+        score_config=ScoreConfig(weight_cut_edges=1.0),
+        county_rule=CR.CountyRuleConfig(enabled=True, ramp_start=0.2,
+                                        lock=0.6),
+        hot_start_assignment=None, hot_start_locked_districts=(),
+    )
+    thread = threading.Thread(target=app.runner.run_algorithm, daemon=True)
+    thread.start()
+    while thread.is_alive():
+        app.run_frame()
+    assert state.status is AlgorithmStatus.COMPLETED, state.error_message
+    return (state.current_assignment.copy(), state.best_assignment.copy(),
+            state.successful_steps, state.rule_V, state.rule_rejects)
+
+
+@pytest.mark.parametrize("light", [False, True])
+def test_the_window_layer_and_view_do_not_change_a_rule_run(loaded, light):
+    from mosaic.history import RULE_V
+    app = loaded
+    was_light = app._light_rendering
+    saved = app.state.get("current_assignment", "num_districts")
+    app._set_light_rendering(light)
+    try:
+        closed = _rule_run(app)
+        _option(app, True)
+        dpg.set_value(app._rule_overlay, True)
+        app._on_rule_overlay_toggle()
+        dpg.set_value(app._panel_rule_item, True)
+        app._on_panel_rule_toggle()
+        shown = _rule_run(app)
+        for _ in range(3):              # the frames after the run's last step
+            app.run_frame()
+        # The sparkline drew V over the run, and the window kept up.
+        _iters, v = app.state.history.series(RULE_V)
+        assert np.isfinite(v).sum() > 10
+        assert dpg.get_item_children(app._rule_spark, 2)
+        assert dpg.get_value(app._rule_status_v) in (
+            "meets rule", f"V {app.state.rule_V:,}")
+    finally:
+        _option(app, False)
+        dpg.set_value(app._rule_overlay, False)
+        app._on_rule_overlay_toggle()
+        dpg.set_value(app._panel_rule_item, False)
+        app._on_panel_rule_toggle()
+        app._set_light_rendering(was_light)
+        app.state.update(county_rule=CR.CountyRuleConfig())
+        app.state.reset_run()
+        app.state.update(current_assignment=saved[0], num_districts=saved[1])
+    assert np.array_equal(closed[0], shown[0]), "the final plan changed"
+    assert np.array_equal(closed[1], shown[1]), "the best plan changed"
+    assert closed[2:] == shown[2:], "the accepted moves changed"

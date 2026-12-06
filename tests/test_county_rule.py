@@ -40,26 +40,55 @@ def _random_plan(rng, n, n_counties, n_districts, *, lumpy):
     return plan.astype(np.int32), counties, pops.astype(np.int64)
 
 
-def test_v_matches_a_brute_force_count_on_random_plans():
+TOLERANCES = (0.01, 0.05, 0.10)
+
+
+@pytest.mark.parametrize("tol", TOLERANCES)
+def test_v_matches_a_brute_force_count_on_random_plans(tol):
     rng = np.random.default_rng(20261204)
-    seen_positive = seen_large = 0
+    seen_positive = 0
+    seen = {CR.SMALL: 0, CR.EXACT: 0, CR.SURPLUS: 0}
     for trial in range(300):
         n = int(rng.integers(20, 400))
         n_districts = int(rng.integers(2, 25))
         plan, counties, pops = _random_plan(
             rng, n, int(rng.integers(1, 30)), n_districts, lumpy=trial % 2 == 0)
         ideal = pops.sum() / n_districts
-        expected = CR.brute_force_violations(plan, counties, pops, ideal)
-        tally = CR.RuleTally(counties, pops, n_districts, ideal, plan)
+        expected = CR.brute_force_violations(plan, counties, pops, ideal, tol)
+        tally = CR.RuleTally(counties, pops, n_districts, ideal, tol, plan)
         assert tally.V == expected
-        table = CR.county_table(plan, counties, pops, n_districts, ideal)
+        assert int(tally.viol.sum()) == expected
+        table = CR.county_table(plan, counties, pops, n_districts, ideal, tol)
         assert sum(row["violations"] for row in table) == expected
         seen_positive += expected > 0
-        seen_large += any(row["large"] for row in table)
-    assert seen_positive > 100 and seen_large > 100     # the test has teeth
+        for k in tally.kind[tally.viol > 0]:
+            seen[int(k)] += 1
+    # The test has teeth: every class shows up with violations.
+    assert seen_positive > 100
+    assert min(seen.values()) > 10, seen
 
 
-def test_the_running_tally_matches_brute_force_move_by_move():
+def test_classification_follows_the_tolerance():
+    ideal = 100.0
+    pops = np.array([103, 97, 282, 250, 60, 200, 1050])
+    kind, need, ratio = CR.classify(pops, ideal, 0.05)
+    assert [CR.CLASS_LABELS[k] for k in kind] == [
+        "Exact fit", "Exact fit", "Surplus", "Surplus", "Small", "Exact fit",
+        "Exact fit"]
+    assert list(need) == [1, 1, 2, 2, 1, 2, 10]
+    assert ratio[2] == pytest.approx(2.82)
+    # 2.82 is within 10% of 3, so at t = 0.10 Nueces is an exact fit of 3.
+    kind, need, _ = CR.classify(pops, ideal, 0.10)
+    assert kind[2] == CR.EXACT and need[2] == 3
+    # Several N fit: the smallest, which is where min over F of
+    # max(0, N - inside) + crossing always lands.
+    assert CR.fits(10.6, 0.10) == [10, 11] and CR.exact_fit(10.6, 0.10) == 10
+    assert CR.fits(24.349, 0.05) == [24, 25]
+    assert CR.exact_fit(0.0, 0.05) is None
+
+
+@pytest.mark.parametrize("tol", TOLERANCES)
+def test_the_running_tally_matches_brute_force_move_by_move(tol):
     rng = np.random.default_rng(7)
     for _trial in range(40):
         n = int(rng.integers(60, 300))
@@ -67,7 +96,7 @@ def test_the_running_tally_matches_brute_force_move_by_move():
         plan, counties, pops = _random_plan(
             rng, n, int(rng.integers(2, 25)), n_districts, lumpy=True)
         ideal = pops.sum() / n_districts
-        tally = CR.RuleTally(counties, pops, n_districts, ideal, plan)
+        tally = CR.RuleTally(counties, pops, n_districts, ideal, tol, plan)
         for _step in range(60):
             new = plan.copy()
             # Like ReCom: two districts' precincts dealt out again; or, like
@@ -80,37 +109,179 @@ def test_the_running_tally_matches_brute_force_move_by_move():
                 new[rng.integers(0, n)] = rng.integers(0, n_districts)
             before = tally.V
             v = tally.move(plan, new)
-            assert v == CR.brute_force_violations(new, counties, pops, ideal)
+            assert v == CR.brute_force_violations(new, counties, pops, ideal,
+                                                  tol)
             if rng.random() < 0.5:                  # a rejected proposal
                 assert tally.move(new, plan) == before
-                fresh = CR.RuleTally(counties, pops, n_districts, ideal, plan)
+                fresh = CR.RuleTally(counties, pops, n_districts, ideal, tol,
+                                     plan)
                 assert np.array_equal(tally.cells, fresh.cells)
                 assert np.array_equal(tally.viol, fresh.viol)
             else:
                 plan = new
 
 
-def test_the_definition_on_cases_worked_by_hand():
-    # Ideal 100. County 0 (pop 100, small), county 1 (pop 250, large: 3
-    # districts allowed), county 2 (pop 50, small).
-    counties = np.array([0, 0, 1, 1, 1, 1, 1, 2], dtype=np.int32)
-    pops = np.array([50, 50, 50, 50, 50, 50, 50, 50])
+def test_reclassifying_matches_a_fresh_tally():
+    rng = np.random.default_rng(11)
+    for _trial in range(60):
+        n_districts = int(rng.integers(3, 20))
+        plan, counties, pops = _random_plan(rng, 200, 15, n_districts,
+                                            lumpy=True)
+        ideal = pops.sum() / n_districts
+        tally = CR.RuleTally(counties, pops, n_districts, ideal, 0.10, plan)
+        for tol in (0.08, 0.05, 0.02, 0.0025):
+            v = tally.reclassify(tol)
+            fresh = CR.RuleTally(counties, pops, n_districts, ideal, tol, plan)
+            assert v == fresh.V == CR.brute_force_violations(
+                plan, counties, pops, ideal, tol)
+            assert np.array_equal(tally.viol, fresh.viol)
+            assert np.array_equal(tally.kind, fresh.kind)
 
-    def v(plan):
-        return CR.count_violations(np.array(plan, dtype=np.int32), counties,
-                                   pops, 4, 100.0)
 
-    # d0 = county 0; d1, d2 inside county 1; d3 = rest of county 1 + county 2.
-    assert v([0, 0, 1, 1, 2, 2, 3, 3]) == 0
-    # County 0 split between d0 and d3: one violation there, and d3 now
-    # crosses out of county 2 as well, splitting nothing else.
-    assert v([0, 3, 1, 1, 2, 2, 3, 3]) == 1
-    # Two districts cross county 1's line (d0 and d3): one violation; county
-    # 1 now touches 4 > 3: another.
-    assert v([0, 0, 0, 1, 2, 2, 3, 3]) == 2
+# ── Cases worked by hand ─────────────────────────────────────────────────────
+# Ideal 100 throughout, t = 0.05. A district made of precincts from more than
+# one county crosses; one made only of precincts in one county is inside it.
+
+def _v(plan, counties, pops, n_districts, tol=0.05):
+    return CR.count_violations(np.array(plan, dtype=np.int32),
+                               np.array(counties, dtype=np.int32),
+                               np.array(pops), n_districts, 100.0, tol)
+
+
+def test_an_exact_fit_county_split_in_two_is_one_violation():
+    # County 0 has 103 (r = 1.03): a whole district of 100 inside it and 3
+    # people in d1, which crosses into county 1 (small, 50).
+    counties = [0, 0, 1]
+    pops = [100, 3, 50]
+    assert _v([0, 1, 1], counties, pops, 2) == 1
+    assert _v([0, 0, 1], counties, pops, 2) == 0
+
+
+def test_nueces_with_one_district_inside_is_one_violation():
+    # County 0 has 282 (r = 2.82, a surplus county at 5%: owed 2 whole
+    # districts). One district is inside it; the rest goes to one crossing
+    # district: one short of its entitlement, and one crossing is allowed.
+    counties = [0, 0, 0, 1]
+    pops = [100, 100, 82, 18]
+    assert _v([0, 1, 1, 1], counties, pops, 2) == 1
+    # Two inside, the surplus joined to one adjoining district: none.
+    assert _v([0, 1, 2, 2], counties, pops, 3) == 0
+    # At 10% it is an exact fit of 3: the crossing district now costs.
+    assert _v([0, 1, 2, 2], counties, pops, 3, tol=0.10) == 2
+
+
+def test_a_surplus_split_across_two_outside_districts_is_one_violation():
+    # County 0 has 250 (r = 2.5): two whole districts inside, and its 50
+    # surplus split between d2 and d3, crossing into small counties 1 and 2.
+    counties = [0, 0, 0, 0, 1, 2]
+    pops = [100, 100, 25, 25, 75, 75]
+    assert _v([0, 1, 2, 3, 2, 3], counties, pops, 4) == 1
+    assert _v([0, 1, 2, 2, 2, 3], counties, pops, 4) == 0
+
+
+def _county_case(r, inside, touching, tol, ideal=1000.0):
+    """County 0 with population r * ideal: ``inside`` districts wholly in it,
+    and touching - inside crossing districts that each also hold one small
+    county of its own. Returns (V of county 0, its row)."""
+    crossing = touching - inside
+    share = r * ideal / touching
+    counties, pops, plan = [], [], []
+    for d in range(touching):
+        counties.append(0)
+        pops.append(share)
+        plan.append(d)
+    for j in range(crossing):
+        counties.append(1 + j)
+        pops.append(ideal / 10)             # small, touched once
+        plan.append(inside + j)
+    counties = np.array(counties, dtype=np.int32)
+    pops = np.array(pops)
+    plan = np.array(plan, dtype=np.int32)
+    tally = CR.RuleTally(counties, pops, touching, ideal, tol, plan)
+    assert tally.V == tally.viol[0]
+    assert tally.V == CR.brute_force_violations(plan, counties, pops, ideal,
+                                                tol)
+    pp = CR.piece_populations(plan, counties, pops, len(tally.county_pops),
+                              touching)
+    rows = CR.rows_from(tally, pp)
+    return int(tally.viol[0]), (rows[0] if rows else None)
+
+
+@pytest.mark.parametrize("r, inside, touching, tol, want, cls, n", [
+    (24.349, 23, 26, 0.05, 4, "Exact fit", 24),     # F = {24, 25}
+    (10.863, 9, 11, 0.05, 4, "Exact fit", 11),
+    (13.451, 13, 15, 0.05, 2, "Exact fit", 13),     # F = {13, 14}
+    (3.134, 3, 4, 0.05, 1, "Exact fit", 3),
+    (3.193, 2, 4, 0.05, 2, "Surplus", 3),           # F empty: entitled 3
+    (6.640, 6, 7, 0.075, 2, "Exact fit", 7),
+])
+def test_exact_fit_takes_the_best_n_in_f(r, inside, touching, tol, want, cls,
+                                         n):
+    v, row = _county_case(r, inside, touching, tol)
+    assert v == want
+    assert row["class"] == cls and row["need"] == n
+    assert row["inside"] == inside and row["touching"] == touching
+    # The pieces follow the same N: every crossing piece of an exact fit,
+    # all but the largest crossing piece of a surplus county.
+    crossing = touching - inside
+    assert len(row["pieces"]) == (crossing if cls == "Exact fit"
+                                  else crossing - 1)
+
+
+def test_a_small_county_split_three_ways_is_two_violations():
+    # County 0 (60) shared by d0, d1 and d2, each also holding one small
+    # neighbour (50).
+    counties = [0, 0, 0, 1, 2, 3]
+    pops = [20, 20, 20, 50, 50, 50]
+    assert _v([0, 1, 2, 0, 1, 2], counties, pops, 3) == 2
     # An empty precinct in another district is not a touch.
-    pops[7] = 0
-    assert v([0, 0, 1, 1, 2, 2, 3, 0]) == 0
+    assert _v([0, 0, 2, 0, 1, 2], counties, [20, 20, 0, 50, 50, 50], 3) == 0
+
+
+@pytest.mark.parametrize("case", [
+    # (counties, pops, plan, n_districts, violations)
+    ([0, 0, 1], [100, 3, 50], [0, 1, 1], 2, 1),                  # exact fit
+    ([0, 0, 0, 0, 1, 2], [100, 100, 25, 25, 75, 75],
+     [0, 1, 2, 3, 2, 3], 4, 1),                                 # surplus
+    ([0, 0, 0, 1, 2, 3], [20, 20, 30, 50, 50, 50],
+     [0, 1, 2, 0, 1, 2], 3, 2),                                 # small
+    ([0, 0, 0, 0, 1, 1, 1], [100, 2, 1, 1, 30, 30, 30],
+     [0, 1, 2, 3, 1, 2, 3], 4, 3),                              # exact, 3 out
+])
+def test_removing_the_offending_pieces_clears_the_county(case):
+    counties, pops, plan, k, want = (np.array(case[0], dtype=np.int32),
+                                     np.array(case[1], dtype=float),
+                                     np.array(case[2], dtype=np.int32),
+                                     case[3], case[4])
+    tally = CR.RuleTally(counties, pops, k, 100.0, 0.05, plan)
+    assert tally.viol[0] == want
+    pp = CR.piece_populations(plan, counties, pops, len(tally.county_pops), k)
+    pieces = CR.offending_pieces(tally.cells, pp, tally.district_counties,
+                                 tally.kind)
+    keep = ~pieces[counties, plan] | (counties != 0)
+    # The county's class is the run's, worked out from its full population.
+    classes = {c: (int(tally.kind[c]), int(tally.need[c]))
+               for c in range(len(tally.county_pops))}
+    sub = CR.RuleTally(counties[keep], pops[keep], k, 100.0, 0.05, plan[keep])
+    sub.kind[:], sub.need[:] = tally.kind, tally.need
+    sub.rebuild(plan[keep])
+    assert sub.viol[0] == 0
+    assert CR.brute_force_violations(plan[keep], counties[keep], pops[keep],
+                                     100.0, 0.05, classes=classes) == sub.V
+    row = next(r for r in CR.rows_from(tally, pp) if r["county"] == 0)
+    assert row["violations"] == want and row["pieces"]
+
+
+def test_the_histogram_counts_only_contested_counties():
+    # County 0 small and whole, county 1 small split (1), county 2 an exact
+    # fit and whole (0), county 3 surplus (250) one district short (1).
+    counties = [0, 1, 1, 2, 3, 3, 3]
+    pops = [40, 30, 30, 100, 100, 100, 50]
+    plan = [0, 0, 1, 2, 3, 1, 1]
+    tally = CR.RuleTally(np.array(counties, dtype=np.int32), np.array(pops),
+                         5, 100.0, 0.05, np.array(plan, dtype=np.int32))
+    assert list(tally.contested()) == [False, True, True, True]
+    assert CR.violation_histogram(tally.viol, tally.contested()) == [1, 2, 0, 0]
 
 
 # ── Phases ───────────────────────────────────────────────────────────────────
@@ -297,14 +468,15 @@ def test_v_never_increases_in_lock_over_10_000_iterations(
     assert state.current_iteration - 642 >= 10_000      # Lock's length
     assert len(locked) > 300                            # and it kept moving
     counts = [CR.brute_force_violations(plan, runner.county_array,
-                                        runner.populations, ideal)
+                                        runner.populations, ideal, 0.05)
               for plan in locked]
     assert all(b <= a for a, b in zip(counts, counts[1:], strict=False))
     assert counts[0] <= state.rule_report[CR.RAMP]["V"]
     assert counts[-1] == state.rule_V == state.rule_report[CR.LOCK]["V"]
     # The best plan is ranked on V first from Ramp on.
     assert state.best_rule_V == min(counts) == CR.brute_force_violations(
-        state.best_assignment, runner.county_array, runner.populations, ideal)
+        state.best_assignment, runner.county_array, runner.populations, ideal,
+        0.05)
     assert set(state.rule_report) == {CR.FREE, CR.RAMP, CR.LOCK}
 
 
@@ -316,7 +488,7 @@ def test_the_rule_lowers_v_and_the_score_stays_rule_free(
     off = _run(runner, iterations=3000, districts=40)
     ideal = runner.populations.sum() / 40
     v_off = CR.brute_force_violations(off.best_assignment, runner.county_array,
-                                      runner.populations, ideal)
+                                      runner.populations, ideal, 0.05)
     on = _run(runner, rule=CR.CountyRuleConfig(enabled=True), iterations=3000,
               districts=40)
     assert on.best_rule_V < v_off
@@ -340,7 +512,7 @@ def test_a_compliant_starting_plan_runs_locked_from_the_first_iteration(
     assert start is not None
     ideal = runner.populations.sum() / 4
     assert CR.brute_force_violations(start, runner.county_array,
-                                     runner.populations, ideal) == 0
+                                     runner.populations, ideal, 0.30) == 0
     state, trace = _run(runner, rule=CR.CountyRuleConfig(enabled=True),
                         iterations=400, districts=4, hot_start=start,
                         tolerance=0.30, record=True)
@@ -350,7 +522,7 @@ def test_a_compliant_starting_plan_runs_locked_from_the_first_iteration(
     assert state.rule_V == 0 and state.best_rule_V == 0
     for _, plan in trace:
         assert CR.brute_force_violations(plan, runner.county_array,
-                                         runner.populations, ideal) == 0
+                                         runner.populations, ideal, 0.30) == 0
 
 
 def _whole_county_plan(runner, k):
@@ -434,16 +606,18 @@ def test_the_perf_log_has_the_rule_columns(tmp_path):
     import csv
 
     from mosaic import perf as PF
-    for name in ("rule_phase", "rule_V", "rule_rejects"):
+    for name in ("rule_phase", "rule_V", "rule_cap", "rule_rejects"):
         assert name in PF.COLUMNS
     log = PF.open_perf_log(tmp_path, "t", {}, window=0.0)
     if not log.enabled:
         pytest.skip("performance log disabled in this environment")
-    log.row(iteration=10, rule_phase="ramp", rule_V=7, rule_rejects=12)
-    log.row(iteration=20, rule_phase="lock", rule_V=5, rule_rejects=15)
+    log.row(iteration=10, rule_phase="ramp", rule_V=7, rule_cap=6,
+            rule_rejects=12)
+    log.row(iteration=20, rule_phase="lock", rule_V=5, rule_cap=5,
+            rule_rejects=15)
     log.row(iteration=30)                               # option off: blank
     log.close(iteration=30)
     rows = list(csv.DictReader(open(log.path, encoding="utf-8")))
-    assert [(r["rule_phase"], r["rule_V"], r["rule_rejects"])
-            for r in rows[:3]] == [("ramp", "7", "12"), ("lock", "5", "3"),
-                                   ("", "", "")]
+    assert [(r["rule_phase"], r["rule_V"], r["rule_cap"], r["rule_rejects"])
+            for r in rows[:3]] == [("ramp", "7", "6", "12"),
+                                   ("lock", "5", "5", "3"), ("", "", "", "")]

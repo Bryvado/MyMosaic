@@ -1,15 +1,20 @@
 """Texas House county rule: its controls in Annealing Settings, the status
-line under the run's readouts, and the County Rule view.
+line under the run's readouts, the County Rule Status window and the County
+Rule view.
 
-The counting and the phases live in ``mosaic.county_rule``; this is the half
-that knows the widgets.
+The counting and the phases live in ``mosaic.county_rule`` (with the rule's
+legal basis); this is the half that knows the widgets. Everything here reads
+the run's state and the display tally (mosaic.excess_splits.CountyTally), and
+nothing here is read back by the run, so none of it can change one.
 """
 from __future__ import annotations
 
 import numpy as np
 
 from mosaic import county_rule as CR
+from mosaic.excess_splits import EXCESS_BINS
 from mosaic.gui.state import AlgorithmStatus
+from mosaic.history import RULE_LIMIT, RULE_V
 
 from ._common import _LEFT_W, dpg
 
@@ -17,13 +22,20 @@ from ._common import _LEFT_W, dpg
 _RULE_COLS = [
     ("County",         120, "name"),
     ("Population",      85, "population"),
-    ("Allowed",         60, "allowed"),
+    ("r",               50, "ratio"),
+    ("Class",           70, "class"),
+    ("Entitled / N",    80, "need"),
+    ("Inside",          50, "inside"),
     ("Touching",        65, "touching"),
-    ("Wholly inside",   95, "inside"),
     ("Crossing",        65, "crossing"),
     ("Violations",      70, "violations"),
     ("Pieces to move", 180, "pieces"),
 ]
+
+# The status window's two drawings, in pixels.
+_HIST_W, _HIST_H = 300, 110
+_SPARK_W, _SPARK_H = 300, 70
+_BAR_LABELS = ("ideal", "1", "2", "3+")
 
 
 class CountyRuleMixin:
@@ -35,6 +47,11 @@ class CountyRuleMixin:
         self._rule_view_sig = None      # what the view's table was built from
         self._rule_view_iter = -1       # iteration it was built at
         self._rule_line_shown = None    # the status line's current text
+        self._rule_status_sig = None    # what the status window shows
+        self._rule_status_iter = -1
+        self._rule_spark_sig = None     # (history generation, points)
+        self._rule_bins: list[list[int]] = [[], [], [], []]   # counties per bar
+        self._rule_bar_hover = None
 
     def _build_county_rule_group(self) -> None:
         """The option's block in Annealing Settings."""
@@ -118,6 +135,48 @@ class CountyRuleMixin:
                         label=label, width_fixed=True, init_width_or_weight=w,
                         no_resize=True, no_reorder=True)
 
+    def _build_county_rule_status(self) -> None:
+        """The County Rule Status window: V, phase and deviation; the
+        per-county histogram; the sparkline of V over the run. Shown only
+        while the option is on."""
+        with dpg.window(
+            label="County Rule Status", tag="panel_rule_status",
+            show=False, width=_HIST_W + 30, height=420,
+            pos=[_LEFT_W + 60, 80],
+            on_close=lambda: dpg.set_value(self._panel_rule_status_item,
+                                           False),
+        ):
+            with dpg.group(horizontal=True):
+                self._rule_status_v = dpg.add_text("--")
+                font = self.theme.value_font()
+                if font:
+                    dpg.bind_item_font(self._rule_status_v, font)
+                self._rule_status_ideal = self.theme.text("ideal: 0", "muted")
+            self._rule_status_phase = dpg.add_text("Phase: --")
+            with dpg.group(horizontal=True):
+                self._rule_status_dev = dpg.add_text("Total deviation --")
+                self.theme.text(
+                    f"{CR.DEVIATION_REFERENCE:.0%} reference", "muted")
+            dpg.add_spacer(height=4)
+            self._rule_hist = dpg.add_drawlist(_HIST_W, _HIST_H)
+            self._rule_hist_caption = self.theme.text(
+                "0 contested counties", "muted")
+            # The hovered bar's counties (a drawing cannot carry a tooltip).
+            self._rule_hist_tip = self.theme.text(
+                "Hover a bar to list its counties; click it to show them on "
+                "the map.", "muted", wrap=_HIST_W)
+            dpg.add_spacer(height=4)
+            self.theme.text("V over the run", "muted")
+            self._rule_spark = dpg.add_drawlist(_SPARK_W, _SPARK_H)
+            self.theme.text(
+                "Dashed: the most V the ratchet allows (cap + slack), from "
+                "Ramp start. Tick: Lock.", "muted", wrap=_HIST_W)
+        # Registries live outside any window.
+        with dpg.item_handler_registry() as handlers:
+            dpg.add_item_hover_handler(callback=self._on_rule_hist_hover)
+            dpg.add_item_clicked_handler(callback=self._on_rule_hist_click)
+        dpg.bind_item_handler_registry(self._rule_hist, handlers)
+
     # ── Reading the widgets ───────────────────────────────────────────────────
 
     def _county_rule_config(self) -> CR.CountyRuleConfig:
@@ -134,8 +193,22 @@ class CountyRuleMixin:
     # ── Callbacks ─────────────────────────────────────────────────────────────
 
     def _on_county_rule_toggle(self, *_args) -> None:
-        dpg.configure_item("county_rule_controls",
-                           show=bool(dpg.get_value(self._rule_enabled)))
+        on = bool(dpg.get_value(self._rule_enabled))
+        dpg.configure_item("county_rule_controls", show=on)
+        # The status window comes and goes with the option.
+        dpg.configure_item(self._panel_rule_status_item, enabled=on)
+        dpg.set_value(self._panel_rule_status_item, on)
+        dpg.configure_item("panel_rule_status", show=on)
+        self._rule_status_sig = None
+        self._rule_spark_sig = None
+
+    def _on_panel_rule_status_toggle(self, *_args) -> None:
+        show = (bool(dpg.get_value(self._panel_rule_status_item))
+                and bool(dpg.get_value(self._rule_enabled)))
+        dpg.set_value(self._panel_rule_status_item, show)
+        dpg.configure_item("panel_rule_status", show=show)
+        self._rule_status_sig = None
+        self._rule_spark_sig = None
 
     def _on_county_rule_ramp(self, *_args) -> None:
         # Lock cannot come before Ramp start.
@@ -160,6 +233,7 @@ class CountyRuleMixin:
             dpg.set_value(self._rule_enabled, False)
             self._on_county_rule_toggle()
         dpg.configure_item(self._panel_rule_item, enabled=has_county)
+        self._rule_status_sig = None
         if not has_county and dpg.is_item_shown("panel_county_rule"):
             dpg.set_value(self._panel_rule_item, False)
             dpg.configure_item("panel_county_rule", show=False)
@@ -176,7 +250,7 @@ class CountyRuleMixin:
                 f"V {v}, {cap_text}  ({rejects:,} refused)")
 
     def _update_county_rule(self) -> None:
-        """The status line, and the view's table when it is open."""
+        """The status line, the status window and the view, when open."""
         phase, v, cap, rejects = self.state.get(
             "rule_phase", "rule_V", "rule_cap", "rule_rejects")
         line = self._county_rule_line(phase, v, cap, rejects)
@@ -184,7 +258,219 @@ class CountyRuleMixin:
             self._rule_line_shown = line
             dpg.set_value(self._rule_txt, line)
             dpg.configure_item(self._rule_txt, show=bool(line))
+        self._update_county_rule_status()
         self._update_county_rule_view()
+
+    def _rule_tolerance(self) -> float:
+        """The t the rule's classes use: the run's (after any Tolerance
+        Ratchet step) while it has one, else the Population tolerance box."""
+        t = self.state.get("rule_tolerance")[0]
+        if t is not None:
+            return float(t)
+        try:
+            return float(dpg.get_value(self._tolerance)) / 100.0
+        except Exception:
+            return float(self.state.get("pop_tolerance")[0] or 0.0)
+
+    # ── The status window ─────────────────────────────────────────────────────
+
+    @staticmethod
+    def rule_headline(v: int) -> str:
+        return "meets rule" if v == 0 else f"V {v:,}"
+
+    @staticmethod
+    def total_deviation(assignment, populations, n_districts):
+        """(total, largest over, largest under) in percent of the ideal."""
+        pops = np.bincount(assignment, weights=populations,
+                           minlength=n_districts)[:n_districts]
+        ideal = float(populations.sum()) / max(n_districts, 1)
+        dev = pops / ideal - 1.0
+        over = max(0.0, float(dev.max())) * 100
+        under = max(0.0, float(-dev.min())) * 100
+        return over + under, over, under
+
+    def _update_county_rule_status(self) -> None:
+        if not self._panel_live("panel_rule_status"):
+            return
+        r = self.runner
+        if r is None or r.county_array is None or r.populations is None:
+            return
+        with self.state._lock:
+            assignment = self.state.current_assignment
+            iteration = self.state.current_iteration
+            n_districts = self.state.num_districts
+            status = self.state.status
+            phase = self.state.rule_phase
+            cap = self.state.rule_cap
+            limit = self.state.rule_limit
+        if assignment is not None and len(assignment) == len(r.county_array):
+            running = status in (AlgorithmStatus.RUNNING,
+                                 AlgorithmStatus.PARTITIONING)
+            tol = self._rule_tolerance()
+            sig = (id(assignment), iteration, n_districts, tol, phase, cap)
+            if self._county_view_due(
+                    (self._rule_status_iter, self._rule_status_sig), sig,
+                    running, iteration):
+                self._rule_status_sig = sig
+                self._rule_status_iter = iteration
+                n = max(int(n_districts), int(assignment.max()) + 1)
+                tally = self._county_tally_for(assignment, n)
+                if tally is not None:
+                    self._show_rule_status(tally, assignment, n, phase, cap,
+                                           limit)
+        self._draw_rule_sparkline()
+
+    def _show_rule_status(self, tally, assignment, n_districts, phase, cap,
+                          limit) -> None:
+        v = tally.V
+        dpg.set_value(self._rule_status_v, self.rule_headline(v))
+        dpg.configure_item(self._rule_status_ideal, show=v != 0)
+        if phase:
+            text = f"Phase: {CR.PHASE_LABELS.get(phase, phase)}"
+            if cap is not None:
+                text += f", cap {cap}"
+                if limit is not None and limit != cap:
+                    text += f" (+{limit - cap} slack)"
+        else:
+            text = "Phase: not running"
+        dpg.set_value(self._rule_status_phase, text)
+        total, over, under = self.total_deviation(
+            assignment, self.runner.populations, n_districts)
+        dpg.set_value(self._rule_status_dev,
+                      f"Total deviation {total:.2f}% "
+                      f"(+{over:.2f} / -{under:.2f})")
+        viol = tally.violations
+        contested = tally.contested()
+        bins = [[], [], [], []]
+        for c in np.flatnonzero(contested):
+            bins[min(int(viol[c]), 3)].append(int(c))
+        self._rule_bins = bins
+        self._draw_rule_histogram([len(b) for b in bins])
+        n = int(contested.sum())
+        dpg.set_value(self._rule_hist_caption,
+                      f"{n} contested {'county' if n == 1 else 'counties'}")
+
+    def _bar_color(self, i: int):
+        if i == 0:
+            return tuple(self.theme.color("muted"))[:3]
+        return EXCESS_BINS[i - 1][2]
+
+    def _draw_rule_histogram(self, counts) -> None:
+        dl = self._rule_hist
+        dpg.delete_item(dl, children_only=True)
+        top, bottom = 16, _HIST_H - 18
+        slot = _HIST_W / 4
+        peak = max(1, max(counts))
+        text = tuple(self.theme.color("body"))[:3]
+        for i, k in enumerate(counts):
+            x0 = i * slot + 10
+            x1 = (i + 1) * slot - 10
+            h = (bottom - top) * k / peak
+            rgb = self._bar_color(i)
+            if k:
+                dpg.draw_rectangle((x0, bottom - h), (x1, bottom),
+                                   color=(*rgb, 255), fill=(*rgb, 255),
+                                   parent=dl)
+            dpg.draw_text((x0, bottom - h - 15), f"{k}", color=(*text, 255),
+                          size=13, parent=dl)
+            dpg.draw_text((x0, bottom + 3), _BAR_LABELS[i],
+                          color=(*text, 255), size=13, parent=dl)
+        dpg.draw_line((0, bottom), (_HIST_W, bottom), color=(*text, 120),
+                      parent=dl)
+
+    def _rule_bar_at(self, x: float):
+        if not 0 <= x < _HIST_W:
+            return None
+        return int(x // (_HIST_W / 4))
+
+    def _on_rule_hist_hover(self, *_args) -> None:
+        x, _y = dpg.get_drawing_mouse_pos()
+        self.rule_bar_hover(self._rule_bar_at(x))
+
+    def _on_rule_hist_click(self, *_args) -> None:
+        x, _y = dpg.get_drawing_mouse_pos()
+        bar = self._rule_bar_at(x)
+        if bar is not None:
+            self.rule_bar_click(bar)
+
+    def rule_bar_counties(self, bar: int) -> list[str]:
+        names = (self.runner.county_names or []) if self.runner else []
+        return sorted(names[c] if c < len(names) else str(c)
+                      for c in self._rule_bins[bar])
+
+    def rule_bar_hover(self, bar) -> None:
+        """The tooltip lists the bar's counties."""
+        if bar is None or bar == self._rule_bar_hover:
+            return
+        self._rule_bar_hover = bar
+        names = self.rule_bar_counties(bar)
+        label = ("meeting the rule" if bar == 0 else
+                 f"with {_BAR_LABELS[bar]} violation"
+                 f"{'' if bar == 1 else 's'}")
+        shown = ", ".join(names[:40]) + (
+            f", and {len(names) - 40} more" if len(names) > 40 else "")
+        dpg.set_value(self._rule_hist_tip,
+                      f"{len(names)} contested "
+                      f"{'county' if len(names) == 1 else 'counties'} "
+                      f"{label}" + (f": {shown}" if names else "."))
+
+    def rule_bar_click(self, bar: int) -> None:
+        """Turn on the County rule layer, showing only this bar's counties
+        (all of them for the ideal bar, which has nothing to draw)."""
+        counties = None if bar == 0 else set(self._rule_bins[bar])
+        dpg.set_value(self._rule_overlay, True)
+        if self.map_view is not None:
+            self.map_view.rule_filter = counties
+        self._on_rule_overlay_toggle()
+
+    def _draw_rule_sparkline(self) -> None:
+        h = self.state.history
+        with self.state._lock:
+            sig = (h.generation, h.n, self.state.rule_ramp_iter,
+                   self.state.rule_lock_iter)
+            if sig == self._rule_spark_sig:
+                return
+            self._rule_spark_sig = sig
+            iters, cols = h.columns((RULE_V, RULE_LIMIT))
+            ramp_at = self.state.rule_ramp_iter
+            lock_at = self.state.rule_lock_iter
+            total = self.state.max_iterations
+        dl = self._rule_spark
+        dpg.delete_item(dl, children_only=True)
+        v = cols[RULE_V]
+        ok = np.isfinite(v)
+        if not ok.any():
+            return
+        lim = cols[RULE_LIMIT]
+        x_end = float(max(total or 0, iters[-1], 1))
+        finite = np.concatenate([v[ok], lim[np.isfinite(lim)]])
+        y_top = max(1.0, float(finite.max()))
+        pad = 4
+
+        def pt(i, y):
+            return (pad + (_SPARK_W - 2 * pad) * i / x_end,
+                    _SPARK_H - pad - (_SPARK_H - 2 * pad) * y / y_top)
+
+        line = tuple(self.theme.color("body"))[:3]
+        muted = tuple(self.theme.color("muted"))[:3]
+        pts = [pt(i, y) for i, y in zip(iters[ok], v[ok], strict=True)]
+        if len(pts) > 1:
+            dpg.draw_polyline(pts, color=(*line, 255), thickness=1.5,
+                              parent=dl)
+        # cap + slack, dashed, from Ramp start.
+        okl = np.isfinite(lim)
+        if ramp_at is not None:
+            okl &= iters >= ramp_at
+        lp = [pt(i, y) for i, y in zip(iters[okl], lim[okl], strict=True)]
+        for a, b in zip(lp[::2], lp[1::2], strict=False):
+            dpg.draw_line(a, b, color=(*EXCESS_BINS[1][2], 255),
+                          thickness=1.0, parent=dl)
+        if lock_at is not None and 0 < lock_at <= x_end:
+            x, _ = pt(lock_at, 0)
+            dpg.draw_line((x, pad), (x, _SPARK_H - pad),
+                          color=(*muted, 255), parent=dl)
+            dpg.draw_text((x + 2, pad), "Lock", color=(*muted, 255),
+                          size=11, parent=dl)
 
     def _district_labels(self, assignment, n_districts) -> np.ndarray:
         """The number each district shows on the map (and in District Info)."""
@@ -240,26 +526,32 @@ class CountyRuleMixin:
         labels = self._district_labels(assignment, n_districts)
         names = r.county_names or []
         ideal = float(r.populations.sum()) / n_districts
-        enforced = ""
+        tol = self._rule_tolerance()
+        enforced = " Rule not enforced in this run."
         if phase:
             cap_text = "no cap" if cap is None else f"cap {cap}"
-            enforced = f" Rule on: {CR.PHASE_LABELS.get(phase, phase)}, {cap_text}."
+            enforced = (f" Phase {CR.PHASE_LABELS.get(phase, phase)}, "
+                        f"{cap_text}.")
         dpg.set_value(
             self._rule_view_summary,
             (f"Total violations {tally.V} in {len(rows)} "
              f"{'county' if len(rows) == 1 else 'counties'} (current plan)."
              if rows else
              "Total violations 0: the current plan follows the county rule.")
-            + f" Ideal district population {ideal:,.0f}." + enforced)
+            + enforced
+            + f" Ideal district population {ideal:,.0f}; classes at "
+              f"{tol * 100:.2f}% tolerance.")
         dpg.delete_item("county_rule_table", children_only=True, slot=1)
         for row in rows:
             c = row["county"]
             cells = {
                 "name": names[c] if c < len(names) else str(c),
                 "population": f"{row['population']:,.0f}",
-                "allowed": str(row["allowed"]),
-                "touching": str(row["touching"]),
+                "ratio": f"{row['ratio']:.2f}",
+                "class": row["class"],
+                "need": str(row["need"]) if row["kind"] != CR.SMALL else "-",
                 "inside": str(row["inside"]),
+                "touching": str(row["touching"]),
                 "crossing": str(row["crossing"]),
                 "violations": str(row["violations"]),
             }
@@ -276,3 +568,38 @@ class CountyRuleMixin:
                                     user_data=d, callback=self._on_rule_piece)
                     else:
                         dpg.add_text(cells[key])
+
+    # ── Export ────────────────────────────────────────────────────────────────
+
+    def rule_table_rows(self, assignment) -> list[dict] | None:
+        """The view's rows for ``assignment``, as plain values (district
+        numbers as shown on the map); None without a County column."""
+        r = self.runner
+        if r is None or r.county_array is None or r.populations is None:
+            return None
+        if len(assignment) != len(r.county_array):
+            return None
+        n = max(int(self.state.get("num_districts")[0] or 0),
+                int(assignment.max()) + 1)
+        tally = self._county_tally_for(assignment, n)
+        if tally is None:
+            return None
+        labels = self._district_labels(assignment, n)
+        names = r.county_names or []
+        out = []
+        for row in tally.rule_rows():
+            c = row["county"]
+            out.append({
+                "county": names[c] if c < len(names) else str(c),
+                "population": round(row["population"]),
+                "r": round(row["ratio"], 4),
+                "class": row["class"],
+                "entitled_or_n": (row["need"] if row["kind"] != CR.SMALL
+                                  else ""),
+                "inside": row["inside"], "touching": row["touching"],
+                "crossing": row["crossing"],
+                "violations": row["violations"],
+                "pieces": "; ".join(f"district {labels[d]} ({pop:,.0f})"
+                                    for d, pop in row["pieces"]),
+            })
+        return out

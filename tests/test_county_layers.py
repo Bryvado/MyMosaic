@@ -46,7 +46,10 @@ def brute_excess(assignment, counties, pops, k):
             for c in county_pop}
 
 
-def brute_violations(assignment, counties, pops, k):
+TOL = 0.05
+
+
+def brute_violations(assignment, counties, pops, k, t=TOL):
     ideal = pops.sum() / k
     pieces = _pieces(assignment, counties, pops)
     spans = {}                                  # district -> counties it touches
@@ -55,14 +58,19 @@ def brute_violations(assignment, counties, pops, k):
             spans.setdefault(d, set()).add(c)
     out = {}
     for c in set(counties.tolist()):
-        p_c = pops[counties == c].sum()
+        r = pops[counties == c].sum() / ideal
         ds = pieces.get(c, {})
-        if p_c <= ideal:
+        inside = sum(1 for d in ds if spans[d] == {c})
+        crossing = len(ds) - inside
+        f = [n for n in range(1, int(2 * r) + 3)
+             if n * (1 - t) <= r <= n * (1 + t)]
+        if f:                                   # exact fit
+            out[c] = min(max(0, n - inside) + crossing for n in f)
+        elif r < 1:                             # small
             out[c] = max(0, len(ds) - 1)
-        else:
-            excess = max(0, len(ds) - math.ceil(p_c / ideal))
-            crossing = sum(1 for d in ds if len(spans[d]) > 1)
-            out[c] = excess + max(0, crossing - 1)
+        else:                                   # surplus
+            out[c] = (max(0, math.floor(r) - inside)
+                      + max(0, crossing - 1))
     return out
 
 
@@ -97,21 +105,22 @@ def test_excess_matches_a_brute_force_count(seed):
 def test_violations_match_brute_force_and_the_rule_options_v(seed):
     co, pops, k, plans = _random_plans(seed, counties=12, k=6)
     tally = CountyTally(co, pops)
-    for plan in plans:
-        tally.update(plan, k)
-        want = brute_violations(plan, co, pops, k)
+    for i, plan in enumerate(plans):
+        t = (0.01, 0.05, 0.10)[i % 3]           # the tolerance can change too
+        tally.update(plan, k, t)
+        want = brute_violations(plan, co, pops, k, t)
         assert {c: int(tally.violations[c]) for c in want} == want
         ideal = pops.sum() / k
         assert tally.V == sum(want.values())
         # The V the Texas House county rule option enforces.
-        assert tally.V == CR.count_violations(plan, co, pops, k, ideal)
-        assert tally.V == CR.brute_force_violations(plan, co, pops, ideal)
+        assert tally.V == CR.count_violations(plan, co, pops, k, ideal, t)
+        assert tally.V == CR.brute_force_violations(plan, co, pops, ideal, t)
 
 
 def test_a_plan_of_whole_counties_has_no_excess_or_violations():
     co = np.repeat(np.arange(6, dtype=np.int32), 10)
     pops = np.full(60, 100.0)
-    tally = CountyTally(co, pops).update(co % 3, 3)
+    tally = CountyTally(co, pops).update(co % 3, 3, TOL)
     assert tally.excess.sum() == 0 and tally.V == 0
     assert tally.excess_rows() == [] and tally.rule_rows() == []
 
@@ -147,17 +156,18 @@ def test_moving_a_small_countys_offending_pieces_clears_it():
     co = np.array([0] * 6 + [1] * 14, dtype=np.int32)
     pops = np.full(20, 10.0)
     plan = np.array([0, 0, 0, 1, 1, 2] + [1] * 7 + [2] * 7, dtype=np.int32)
-    tally = CountyTally(co, pops).update(plan, 2)
+    tally = CountyTally(co, pops).update(plan, 2, TOL)
     assert tally.violations[0] == 2
     assert sorted(np.flatnonzero(tally.pieces()[0])) == [1, 2]   # all but the biggest
     fixed = _move_pieces(plan, co, tally, 0)
-    assert CountyTally(co, pops).update(fixed, 3).violations[0] == 0
+    assert CountyTally(co, pops).update(fixed, 3, TOL).violations[0] == 0
 
 
 def test_moving_a_large_countys_offending_pieces_clears_it():
-    """County 0 holds 250 people with ideal 100, so 3 districts may touch it
-    and at most one may cross its line. Districts 0 and 1 sit wholly inside;
-    2, 3 and 4 cross it with small pieces. Excess 2, crossing 3: V = 4."""
+    """County 0 holds 250 of 660 people in 7 districts (r = 2.65, a surplus
+    county at 5%: entitled to 2 whole districts, and one may cross its line).
+    Districts 0 and 1 sit wholly inside; 2, 3 and 4 cross it with small
+    pieces: crossing 3, so V = 2."""
     co_parts, plan_parts = [], []
 
     def put(county, district, people):
@@ -177,29 +187,29 @@ def test_moving_a_large_countys_offending_pieces_clears_it():
     plan = np.array(plan_parts, dtype=np.int32)
     pops = np.ones(len(co))
     k = 7
-    tally = CountyTally(co, pops).update(plan, k)
-    ideal = pops.sum() / k
-    assert co[co == 0].size > ideal                       # a large county
-    assert tally.violations[0] == 4
-    # The two smallest (4, 3) for the excess, and every crossing piece but
-    # the largest crossing one (2): {3, 4}, each counted once.
+    tally = CountyTally(co, pops).update(plan, k, TOL)
+    assert tally.rule.kind[0] == CR.SURPLUS and tally.rule.need[0] == 2
+    assert tally.violations[0] == 2
+    # Every crossing piece but the largest crossing one (2).
     assert sorted(np.flatnonzero(tally.pieces()[0])) == [3, 4]
     rows = {r["county"]: r for r in tally.rule_rows()}
     assert [d for d, _pop in rows[0]["pieces"]] == [3, 4]
+    assert rows[0]["class"] == "Surplus"
     fixed = _move_pieces(plan, co, tally, 0)
-    assert CountyTally(co, pops).update(fixed, k).violations[0] == 0
+    assert CountyTally(co, pops).update(fixed, k, TOL).violations[0] == 0
 
 
 @pytest.mark.parametrize("seed", [6, 7])
 def test_moving_offending_pieces_clears_every_small_county(seed):
     co, pops, k, plans = _random_plans(seed, counties=60, k=5, count=3)
     for plan in plans:
-        tally = CountyTally(co, pops).update(plan, k)
-        small = [c for c in range(60) if not tally._tally.large[c]
+        tally = CountyTally(co, pops).update(plan, k, TOL)
+        small = [c for c in range(60) if tally.rule.kind[c] == CR.SMALL
                  and tally.violations[c] > 0]
+        assert small
         for c in small[:5]:
             fixed = _move_pieces(plan, co, tally, c)
-            assert CountyTally(co, pops).update(fixed, k).violations[c] == 0
+            assert CountyTally(co, pops).update(fixed, k, TOL).violations[c] == 0
 
 
 # ── On the map ───────────────────────────────────────────────────────────────
@@ -213,7 +223,7 @@ def view():
     mv = MapView("unused", 500, 250)
     assert mv.load(gdf, county_array=co)
     tally = CountyTally(co, pops)
-    mv.excess_source = lambda plan, k: tally.update(plan, k)
+    mv.excess_source = lambda plan, k: tally.update(plan, k, TOL)
     return mv, co
 
 

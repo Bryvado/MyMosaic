@@ -154,6 +154,7 @@ class SetupMixin:
         self._build_hinge_panel()
         self._build_district_info_panel()
         self._build_county_rule_panel()
+        self._build_county_rule_status()
         self._build_excess_panel()
         self._build_phase_panel()
         self._build_visual_panels()
@@ -330,6 +331,11 @@ class SetupMixin:
                     self._panel_rule_item = dpg.add_menu_item(
                         label="County Rule", check=True, default_value=False,
                         callback=self._on_panel_rule_toggle,
+                    )
+                    self._panel_rule_status_item = dpg.add_menu_item(
+                        label="County Rule Status", check=True,
+                        default_value=False, enabled=False,
+                        callback=self._on_panel_rule_status_toggle,
                     )
                     self._panel_excess_item = dpg.add_menu_item(
                         label="Excess Splits", check=True, default_value=False,

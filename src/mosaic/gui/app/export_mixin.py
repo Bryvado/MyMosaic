@@ -90,11 +90,43 @@ class ExportMixin:
         except Exception as exc:
             self.state.update(status_message=f"Export failed: {exc}")
             return
-        self.state.update(status_message=f"Assignments saved to {output_path}")
+        side = self._write_county_rule_sidecar(current, output_path)
+        self.state.update(
+            status_message=f"Assignments saved to {output_path}"
+            + (f" (county rule table: {side.name})" if side else ""))
         self._saved_plan = current.copy()   # mark the plan clean for the unsaved-changes guard
         # The history lists what each run produced; the snapshot was taken
         # when that run started, so the file is noted against it now.
         self._record_assignment_csv(output_path)
+
+    def _write_county_rule_sidecar(self, assignment, output_path: Path):
+        """Beside an assignments CSV, the County Rule view's per-county table
+        (``<name>.county_rule.csv``), when the plan is being checked against
+        the rule: the option or the County rule layer is on. A header row and
+        nothing else means the plan meets the rule. None when not written."""
+        try:
+            on = (bool(dpg.get_value(self._rule_enabled))
+                  or bool(dpg.get_value(self._rule_overlay)))
+        except Exception:
+            on = False
+        if not on:
+            return None
+        rows = self.rule_table_rows(assignment)
+        if rows is None:
+            return None
+        import csv
+        path = output_path.with_name(output_path.stem + ".county_rule.csv")
+        cols = ["county", "population", "r", "class", "entitled_or_n",
+                "inside", "touching", "crossing", "violations", "pieces"]
+        try:
+            with open(path, "w", newline="", encoding="utf-8") as fh:
+                w = csv.DictWriter(fh, fieldnames=cols)
+                w.writeheader()
+                w.writerows(rows)
+        except OSError as exc:
+            log.warning("County rule table not written: %s", exc)
+            return None
+        return path
 
     def _on_export_metrics(self):
         if self._ensemble_active:

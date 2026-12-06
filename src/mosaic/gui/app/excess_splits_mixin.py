@@ -57,8 +57,9 @@ class ExcessSplitsMixin:
             "Check the plan against the Texas House county rule, whether or "
             "not the run enforces it: counties with violations are outlined "
             "in red by count, and the pieces that would have to move are "
-            "hatched. Includes excess splits, so that layer is not drawn "
-            "while this one is on.")
+            "hatched. Works with any fill, and whether or not the run "
+            "enforces the rule. Excess splits are not drawn while this "
+            "layer is on.")
 
     def _build_excess_panel(self) -> None:
         width = sum(w for _, w, _ in _EXCESS_COLS) + 56   # columns + chrome
@@ -96,7 +97,7 @@ class ExcessSplitsMixin:
         tally = self._excess_tally
         if tally is None or not tally.matches(r.county_array, r.populations):
             tally = self._excess_tally = CountyTally(r.county_array, r.populations)
-        return tally.update(assignment, n_districts)
+        return tally.update(assignment, n_districts, self._rule_tolerance())
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
 
@@ -112,6 +113,10 @@ class ExcessSplitsMixin:
             return
         self.map_view.excess_source = self._county_tally_for
         self.map_view.rule_overlay = bool(dpg.get_value(self._rule_overlay))
+        if not self.map_view.rule_overlay:
+            # A bar of the status window's histogram narrows the layer to its
+            # counties until the layer is next switched off.
+            self.map_view.rule_filter = None
         self._rerender_map()
 
     def _select_district(self, district) -> None:
