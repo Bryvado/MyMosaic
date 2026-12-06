@@ -52,6 +52,8 @@ class CountyRuleMixin:
         self._rule_spark_sig = None     # (history generation, points)
         self._rule_bins: list[list[int]] = [[], [], [], []]   # counties per bar
         self._rule_bar_hover = None
+        self._rule_reach_sig = None     # what the reach warning was worked from
+        self._rule_reach_items: list = []   # (county, r, F) it lists
 
     def _build_county_rule_group(self) -> None:
         """The option's block in Annealing Settings."""
@@ -76,6 +78,24 @@ class CountyRuleMixin:
                 "above its lowest so far. From Lock on it may not rise at "
                 "all.",
                 "muted", wrap=430)
+            self._rule_legal = dpg.add_input_double(
+                label="Legal variation (+/- %)",
+                default_value=CR.DEFAULT_LEGAL_VARIATION * 100,
+                min_value=0.0, max_value=50.0, min_clamped=True,
+                max_clamped=True, width=120, step=0, format="%.2f",
+            )
+            self._tooltip(
+                self._rule_legal,
+                "The per-district deviation the law permits. Used only to "
+                "classify counties (Exact fit / Small / Surplus) and to work "
+                "out how many whole districts N an exact fit county may hold. "
+                "The Population tolerance still governs which moves the run "
+                "makes.",
+            )
+            # Exact fit counties the run's tolerance cannot divide into any
+            # allowed N: the rule cannot reach zero with them.
+            self._rule_reach_warning = self.theme.text(
+                "", "warning", wrap=430, show=False)
             self._rule_ramp = dpg.add_slider_int(
                 label="Ramp start", default_value=30, min_value=0,
                 max_value=100, format="%d %% of iterations", width=200,
@@ -188,6 +208,7 @@ class CountyRuleMixin:
             lock=dpg.get_value(self._rule_lock) / 100.0,
             weight_start=float(dpg.get_value(self._rule_weight_start)),
             weight_end=float(dpg.get_value(self._rule_weight_end)),
+            legal_variation=float(dpg.get_value(self._rule_legal)) / 100.0,
         )
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
@@ -258,19 +279,78 @@ class CountyRuleMixin:
             self._rule_line_shown = line
             dpg.set_value(self._rule_txt, line)
             dpg.configure_item(self._rule_txt, show=bool(line))
+        self._update_rule_reach_warning()
         self._update_county_rule_status()
         self._update_county_rule_view()
 
-    def _rule_tolerance(self) -> float:
-        """The t the rule's classes use: the run's (after any Tolerance
-        Ratchet step) while it has one, else the Population tolerance box."""
-        t = self.state.get("rule_tolerance")[0]
-        if t is not None:
-            return float(t)
+    def _rule_legal_variation(self) -> float:
+        """The v the rule's classes use: the run's while it has one (fixed at
+        its start), else the Legal variation box."""
+        v = self.state.get("rule_legal")[0]
+        if v is not None:
+            return float(v)
+        try:
+            return float(dpg.get_value(self._rule_legal)) / 100.0
+        except Exception:
+            return CR.DEFAULT_LEGAL_VARIATION
+
+    def _rule_run_tolerance(self) -> float:
+        """The run's population tolerance: the run's own while one is in
+        flight (after any Tolerance Ratchet step), else the Population
+        tolerance box."""
+        with self.state._lock:
+            live = (self.state.rule_legal is not None
+                    and self.state.status in (AlgorithmStatus.RUNNING,
+                                              AlgorithmStatus.PAUSED))
+            active = self.state.active_pop_tolerance
+        if live and active:
+            return float(active)
         try:
             return float(dpg.get_value(self._tolerance)) / 100.0
         except Exception:
             return float(self.state.get("pop_tolerance")[0] or 0.0)
+
+    def rule_unreachable(self) -> list:
+        """(county, r, F) for each exact fit county the run's tolerance
+        cannot divide into any N in F; [] without counties."""
+        r = self.runner
+        if r is None or r.county_array is None or r.populations is None:
+            return []
+        try:
+            k = int(dpg.get_value(self._num_districts))
+        except Exception:
+            k = int(self.state.get("num_districts")[0] or 0)
+        if k < 1:
+            return []
+        legal = self._rule_legal_variation()
+        tol = self._rule_run_tolerance()
+        sig = (id(r.county_array), id(r.populations), k, legal, tol)
+        if sig != self._rule_reach_sig:
+            self._rule_reach_sig = sig
+            pops = np.bincount(r.county_array, weights=r.populations)
+            self._rule_reach_items = CR.unreachable(
+                pops, float(r.populations.sum()) / k, legal, tol)
+        return self._rule_reach_items
+
+    def rule_reach_text(self) -> str:
+        items = self.rule_unreachable()
+        if not items:
+            return ""
+        names = self.runner.county_names if self.runner else None
+        return (CR.unreachable_text(items, names)
+                + f" Run tolerance {self._rule_run_tolerance() * 100:.2f}%, "
+                  f"legal variation "
+                  f"{self._rule_legal_variation() * 100:.2f}%.")
+
+    def _update_rule_reach_warning(self) -> None:
+        """The warning under Legal variation, shown while the option is on
+        and some exact fit county cannot be divided at the run tolerance."""
+        on = bool(dpg.get_value(self._rule_enabled))
+        text = self.rule_reach_text() if on else ""
+        if text != dpg.get_value(self._rule_reach_warning):
+            dpg.set_value(self._rule_reach_warning, text)
+        if bool(text) != dpg.is_item_shown(self._rule_reach_warning):
+            dpg.configure_item(self._rule_reach_warning, show=bool(text))
 
     # ── The status window ─────────────────────────────────────────────────────
 
@@ -306,8 +386,8 @@ class CountyRuleMixin:
         if assignment is not None and len(assignment) == len(r.county_array):
             running = status in (AlgorithmStatus.RUNNING,
                                  AlgorithmStatus.PARTITIONING)
-            tol = self._rule_tolerance()
-            sig = (id(assignment), iteration, n_districts, tol, phase, cap)
+            legal = self._rule_legal_variation()
+            sig = (id(assignment), iteration, n_districts, legal, phase, cap)
             if self._county_view_due(
                     (self._rule_status_iter, self._rule_status_sig), sig,
                     running, iteration):
@@ -511,7 +591,9 @@ class CountyRuleMixin:
             return
         running = status in (AlgorithmStatus.RUNNING,
                              AlgorithmStatus.PARTITIONING)
-        sig = (id(assignment), iteration, n_districts)
+        legal = self._rule_legal_variation()
+        tol = self._rule_run_tolerance()
+        sig = (id(assignment), iteration, n_districts, legal, tol)
         if not self._county_view_due((self._rule_view_iter, self._rule_view_sig),
                                      sig, running, iteration):
             return
@@ -526,7 +608,6 @@ class CountyRuleMixin:
         labels = self._district_labels(assignment, n_districts)
         names = r.county_names or []
         ideal = float(r.populations.sum()) / n_districts
-        tol = self._rule_tolerance()
         enforced = " Rule not enforced in this run."
         if phase:
             cap_text = "no cap" if cap is None else f"cap {cap}"
@@ -539,8 +620,10 @@ class CountyRuleMixin:
              if rows else
              "Total violations 0: the current plan follows the county rule.")
             + enforced
-            + f" Ideal district population {ideal:,.0f}; classes at "
-              f"{tol * 100:.2f}% tolerance.")
+            + f" Ideal district population {ideal:,.0f}; legal variation "
+              f"+/-{legal * 100:.2f}% (classes and N); run tolerance "
+              f"{tol * 100:.2f}%."
+            + (" " + reach if (reach := self.rule_reach_text()) else ""))
         dpg.delete_item("county_rule_table", children_only=True, slot=1)
         for row in rows:
             c = row["county"]

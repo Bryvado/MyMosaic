@@ -20,18 +20,30 @@ Tex. Const. art. III, s. 26, as construed in Smith v. Craddick, 471 S.W.2d
 
 Classification
 --------------
-With I the ideal district population, t the run's population tolerance (a
-fraction) and r = P_c / I, each county is one of:
+With I the ideal district population, v the legal variation (the
+per-district +/- deviation the law permits, a fraction; 5% by default) and
+r = P_c / I, each county is one of:
 
-    Exact fit  F = {N >= 1 : N(1-t) <= r <= N(1+t)} is non-empty. It must
+    Exact fit  F = {N >= 1 : N(1-v) <= r <= N(1+v)} is non-empty. It must
                be exactly N whole districts for some N in F, with nothing
                crossing its line.
     Small      otherwise, r < 1. It must stay whole inside one district.
     Surplus    otherwise (r > 1). It is entitled to floor(r) districts wholly
                inside it, and its surplus may go to one crossing district.
 
-The class depends only on the populations, I and t, so it is fixed for a run
-and worked out again only when the Tolerance Ratchet changes t.
+The class depends only on the populations, I and v, so it is fixed for a run.
+v is a setting of the rule, not the run's population tolerance t: t governs
+which moves the chain may make (and the Tolerance Ratchet may tighten it),
+while v decides what the law asks of each county.
+
+Reaching zero
+-------------
+An exact fit split into N whole districts gives each of them r/N of the
+ideal. So the rule can be met for that county only if some N in F also has
+N(1-t) <= r <= N(1+t), i.e. r/N within t of 1. When t is tighter than that
+for any N in F, the county is listed by ``unreachable`` and V cannot reach
+zero: e.g. Harris at r = 24.349 with v = 5% has F = {24, 25}, but at t = 1%
+neither 24.349/24 = 1.0145 nor 24.349/25 = 0.974 is allowed.
 
 Violations
 ----------
@@ -98,6 +110,9 @@ CLASS_LABELS = {SMALL: "Small", EXACT: "Exact fit", SURPLUS: "Surplus"}
 DEFAULT_RAMP_START = 0.30
 DEFAULT_LOCK = 0.70
 DEFAULT_WEIGHT_END = 50.0
+# Per-district +/- deviation used to classify counties (Exact fit / Small /
+# Surplus) and to define F. Not the run's population tolerance.
+DEFAULT_LEGAL_VARIATION = 0.05
 RAMP_SLACK = 3.0
 STALL_REJECTS = 100
 STALL_RELIEF_ITERATIONS = 1000
@@ -117,13 +132,18 @@ class CountyRuleConfig:
     weight_start: float = 0.0
     # The weight at Lock, as a multiple of the weight at Ramp start.
     weight_end: float = DEFAULT_WEIGHT_END
+    # v: classifies the counties and defines F. The run's tolerance still
+    # governs moves.
+    legal_variation: float = DEFAULT_LEGAL_VARIATION
 
 
 # ── Classification ───────────────────────────────────────────────────────────
 
-def fits(r: float, tolerance: float) -> list[int]:
-    """F: every N >= 1 with N(1-t) <= r <= N(1+t), smallest first."""
-    t = min(max(float(tolerance), 0.0), 0.99)
+def fits(r: float, variation: float) -> list[int]:
+    """Every N >= 1 with N(1-v) <= r <= N(1+v), smallest first. With the
+    legal variation this is F; with the run's tolerance, the N the run's
+    moves can reach."""
+    t = min(max(float(variation), 0.0), 0.99)
     if not r > 0.0:
         return []
     lo = max(1, int(math.floor(r / (1.0 + t))))
@@ -131,14 +151,14 @@ def fits(r: float, tolerance: float) -> list[int]:
     return [n for n in range(lo, hi + 1) if n * (1.0 - t) <= r <= n * (1.0 + t)]
 
 
-def exact_fit(r: float, tolerance: float):
+def exact_fit(r: float, legal: float):
     """The N in F that minimises max(0, N - inside) + crossing whatever the
     plan: the smallest. None when F is empty."""
-    f = fits(r, tolerance)
+    f = fits(r, legal)
     return f[0] if f else None
 
 
-def classify(county_pops, ideal_pop: float, tolerance: float):
+def classify(county_pops, ideal_pop: float, legal: float):
     """(kind, need, ratio) per county. kind is SMALL, EXACT or SURPLUS; need
     is N for an exact fit, floor(r) for a surplus county and 1 for a small
     one; ratio is r = P_c / I."""
@@ -147,7 +167,7 @@ def classify(county_pops, ideal_pop: float, tolerance: float):
     kind = np.empty(len(pops), dtype=np.int8)
     need = np.empty(len(pops), dtype=np.int32)
     for c, r in enumerate(ratio):
-        n = exact_fit(float(r), tolerance)
+        n = exact_fit(float(r), legal)
         if n is not None:
             kind[c], need[c] = EXACT, n
         elif r < 1.0:
@@ -155,6 +175,38 @@ def classify(county_pops, ideal_pop: float, tolerance: float):
         else:
             kind[c], need[c] = SURPLUS, int(math.floor(r))
     return kind, need, ratio
+
+
+def unreachable(county_pops, ideal_pop: float, legal: float,
+                tolerance: float) -> list[tuple[int, float, list[int]]]:
+    """Exact fit counties no N in F can be divided into at the run's
+    tolerance t (no N in F has r/N within t of 1), as (county, r, F). While
+    any is listed the rule cannot reach V = 0."""
+    pops = np.asarray(county_pops, dtype=np.float64)
+    ideal = max(float(ideal_pop), 1e-12)
+    out = []
+    for c, p in enumerate(pops):
+        r = float(p) / ideal
+        f = fits(r, legal)
+        if f and not set(f) & set(fits(r, tolerance)):
+            out.append((c, r, f))
+    return out
+
+
+def unreachable_text(items, names=None) -> str:
+    """One line naming the counties ``unreachable`` returned, or ""."""
+    if not items:
+        return ""
+    names = names or []
+    parts = [f"{names[c] if c < len(names) else c} "
+             f"(r {r:.3f}, N in {{{', '.join(str(n) for n in f)}}})"
+             for c, r, f in items]
+    shown = ", ".join(parts[:12]) + (
+        f", and {len(parts) - 12} more" if len(parts) > 12 else "")
+    k = len(items)
+    return (f"The run tolerance is too tight to divide {k} exact fit "
+            f"{'county' if k == 1 else 'counties'} into whole districts, so "
+            f"the county rule cannot reach zero: {shown}.")
 
 
 # ── Counting ─────────────────────────────────────────────────────────────────
@@ -263,7 +315,7 @@ class RuleTally:
     """V for one plan, updated in place as the plan moves."""
 
     def __init__(self, county_ids, populations, n_districts: int,
-                 ideal_pop: float, tolerance: float, assignment):
+                 ideal_pop: float, legal: float, assignment):
         self.county_ids = np.ascontiguousarray(county_ids, dtype=np.int32)
         pops = np.asarray(populations, dtype=np.float64)
         self.populated = np.ascontiguousarray(pops > 0)
@@ -271,9 +323,9 @@ class RuleTally:
         self.county_pops = np.bincount(self.county_ids, weights=pops,
                                        minlength=n_counties)
         self.ideal_pop = float(ideal_pop)
-        self.tolerance = float(tolerance)
+        self.legal = float(legal)
         self.kind, self.need, self.ratio = classify(
-            self.county_pops, self.ideal_pop, self.tolerance)
+            self.county_pops, self.ideal_pop, self.legal)
         self.cells = np.zeros((n_counties, n_districts), dtype=np.int32)
         self.touches = np.zeros(n_counties, dtype=np.int32)
         self.district_counties = np.zeros(n_districts, dtype=np.int32)
@@ -290,14 +342,14 @@ class RuleTally:
             self.viol, self.kind, self.need))
         return self.V
 
-    def reclassify(self, tolerance: float) -> int:
-        """Classify again for a new tolerance and recount every county from
-        the tally (no precinct is read). Returns V."""
-        tolerance = float(tolerance)
-        if tolerance == self.tolerance:
+    def reclassify(self, legal: float) -> int:
+        """Classify again for a new legal variation and recount every county
+        from the tally (no precinct is read). Returns V."""
+        legal = float(legal)
+        if legal == self.legal:
             return self.V
-        self.tolerance = tolerance
-        kind, need, _ = classify(self.county_pops, self.ideal_pop, tolerance)
+        self.legal = legal
+        kind, need, _ = classify(self.county_pops, self.ideal_pop, legal)
         if np.array_equal(kind, self.kind) and np.array_equal(need, self.need):
             return self.V
         self.kind, self.need = kind, need
@@ -386,19 +438,19 @@ def rows_from(tally: RuleTally, piece_pop, pieces=None) -> list[dict]:
 
 
 def county_table(assignment, county_ids, populations, n_districts: int,
-                 ideal_pop: float, tolerance: float) -> list[dict]:
+                 ideal_pop: float, legal: float) -> list[dict]:
     """``rows_from`` for one plan, from scratch."""
     tally = RuleTally(county_ids, populations, n_districts, ideal_pop,
-                      tolerance, assignment)
+                      legal, assignment)
     pp = piece_populations(assignment, county_ids, populations,
                            len(tally.county_pops), n_districts)
     return rows_from(tally, pp)
 
 
 def count_violations(assignment, county_ids, populations, n_districts: int,
-                     ideal_pop: float, tolerance: float) -> int:
+                     ideal_pop: float, legal: float) -> int:
     return RuleTally(county_ids, populations, n_districts, ideal_pop,
-                     tolerance, assignment).V
+                     legal, assignment).V
 
 
 def violation_histogram(viol, contested) -> list[int]:
@@ -409,13 +461,13 @@ def violation_histogram(viol, contested) -> list[int]:
 
 
 def brute_force_violations(assignment, county_ids, populations,
-                           ideal_pop: float, tolerance: float,
+                           ideal_pop: float, legal: float,
                            classes: dict | None = None) -> int:
     """V straight from the definition, with sets. The reference the tally is
     tested against; far too slow for a run. ``classes`` ({county: (kind,
     need)}) fixes the classification instead of working it out from these
     populations."""
-    t = float(tolerance)
+    t = float(legal)
     county_pop: dict[int, float] = {}
     touching: dict[int, set] = {}
     counties_of: dict[int, set] = {}

@@ -26,6 +26,7 @@ import numpy as np
 from numba import njit
 
 from mosaic.county_rule import (
+    DEFAULT_LEGAL_VARIATION,
     RuleTally,
     offending_pieces,
     piece_populations,
@@ -92,7 +93,7 @@ class CountyTally:
         self._tally = None
         self._plan = None
         self._n_districts = 0
-        self.tolerance = None
+        self.legal = None
         self.piece_pop = None
         self.allowed = None            # Classic Splitting's ceil(P / I)
         self.excess = None
@@ -106,26 +107,26 @@ class CountyTally:
                                    self.populations))
 
     def update(self, assignment, n_districts: int,
-               tolerance: float = 0.0) -> "CountyTally":
+               legal: float = DEFAULT_LEGAL_VARIATION) -> "CountyTally":
         """Advance to ``assignment``: from the last plan when it has the same
-        districts, rebuilt otherwise. ``tolerance`` is the run's population
-        tolerance, which decides the county rule's classes."""
+        districts, rebuilt otherwise. ``legal`` is the county rule's legal
+        variation, which decides its classes (not the run's tolerance)."""
         plan = np.ascontiguousarray(assignment, dtype=np.int32)
         n_districts = max(int(n_districts), int(plan.max()) + 1 if len(plan) else 0)
         if (self._tally is None or n_districts != self._n_districts
                 or len(plan) != len(self._plan)):
             ideal = float(self.populations.sum()) / max(n_districts, 1)
             self._tally = RuleTally(self.county_ids, self.populations,
-                                    n_districts, ideal, tolerance, plan)
+                                    n_districts, ideal, legal, plan)
             self._n_districts = n_districts
-            self.tolerance = float(tolerance)
+            self.legal = float(legal)
             self.allowed = allowances(self._tally.county_pops, ideal)
             self.piece_pop = piece_populations(
                 plan, self.county_ids, self.populations,
                 len(self._tally.county_pops), n_districts)
-        elif float(tolerance) != self.tolerance:
-            self.tolerance = float(tolerance)
-            self._tally.reclassify(tolerance)
+        elif float(legal) != self.legal:
+            self.legal = float(legal)
+            self._tally.reclassify(legal)
             if not np.array_equal(plan, self._plan):
                 self._tally.move(self._plan, plan)
                 _move_pops(self._plan, plan, self.county_ids,

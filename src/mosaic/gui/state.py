@@ -88,7 +88,9 @@ class SharedState:
     rule_limit: Optional[int] = None     # cap + slack; None in Free
     rule_ramp_iter: Optional[int] = None
     rule_lock_iter: Optional[int] = None
-    rule_tolerance: Optional[float] = None   # the t the classes use
+    rule_legal: Optional[float] = None       # the legal variation v the classes use
+    # Exact fit counties the run's tolerance cannot divide into any N in F.
+    rule_unreachable: tuple = ()
     rule_rejects: int = 0
     best_rule_V: Optional[int] = None
     # {phase: {"V": ..., "iteration": ...}} at the end of each phase.
@@ -256,7 +258,8 @@ class SharedState:
             self.rule_limit = None
             self.rule_ramp_iter = None
             self.rule_lock_iter = None
-            self.rule_tolerance = None
+            self.rule_legal = None
+            self.rule_unreachable = ()
             self.rule_rejects = 0
             self.best_rule_V = None
             self.rule_report = {}

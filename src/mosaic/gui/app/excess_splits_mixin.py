@@ -97,7 +97,8 @@ class ExcessSplitsMixin:
         tally = self._excess_tally
         if tally is None or not tally.matches(r.county_array, r.populations):
             tally = self._excess_tally = CountyTally(r.county_array, r.populations)
-        return tally.update(assignment, n_districts, self._rule_tolerance())
+        return tally.update(assignment, n_districts,
+                            self._rule_legal_variation())
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
 

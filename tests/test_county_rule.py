@@ -68,7 +68,7 @@ def test_v_matches_a_brute_force_count_on_random_plans(tol):
     assert min(seen.values()) > 10, seen
 
 
-def test_classification_follows_the_tolerance():
+def test_classification_follows_the_legal_variation():
     ideal = 100.0
     pops = np.array([103, 97, 282, 250, 60, 200, 1050])
     kind, need, ratio = CR.classify(pops, ideal, 0.05)
@@ -85,6 +85,46 @@ def test_classification_follows_the_tolerance():
     assert CR.fits(10.6, 0.10) == [10, 11] and CR.exact_fit(10.6, 0.10) == 10
     assert CR.fits(24.349, 0.05) == [24, 25]
     assert CR.exact_fit(0.0, 0.05) is None
+
+
+def test_harris_is_an_exact_fit_the_run_tolerance_cannot_reach():
+    """r = 24.349 at a 5% legal variation: F = {24, 25}, so an exact fit. At
+    a 1% run tolerance neither 24.349/24 = 1.0145 nor 24.349/25 = 0.974 is
+    allowed, so the rule cannot reach zero and the county is listed."""
+    ideal = 200_000.0
+    pops = np.array([24.349 * ideal, 0.5 * ideal])
+    legal, run_tolerance = 0.05, 0.01
+    kind, need, ratio = CR.classify(pops, ideal, legal)
+    assert ratio[0] == pytest.approx(24.349)
+    assert kind[0] == CR.EXACT and CR.CLASS_LABELS[kind[0]] == "Exact fit"
+    assert CR.fits(ratio[0], legal) == [24, 25]
+    assert need[0] == 24
+    items = CR.unreachable(pops, ideal, legal, run_tolerance)
+    assert [(c, f) for c, _r, f in items] == [(0, [24, 25])]
+    assert items[0][1] == pytest.approx(24.349)
+    text = CR.unreachable_text(items, ["Harris", "Loving"])
+    assert "Harris" in text and "{24, 25}" in text and "cannot reach zero" in text
+    assert "Loving" not in text
+    # Classified at the run tolerance instead, Harris would not be an exact
+    # fit at all: the class is the legal variation's, not the run's.
+    assert CR.classify(pops, ideal, run_tolerance)[0][0] == CR.SURPLUS
+    # At 2% the run can make 24 districts of 24.349/24 = 1.0145: no warning.
+    assert CR.unreachable(pops, ideal, legal, 0.02) == []
+    assert CR.unreachable_text([], ["Harris"]) == ""
+
+
+def test_a_run_tolerance_at_least_the_legal_variation_reaches_every_fit():
+    rng = np.random.default_rng(5)
+    for _ in range(300):
+        pops = rng.uniform(0.0, 30.0, 20) * 1000.0
+        legal = float(rng.uniform(0.005, 0.15))
+        tol = legal + float(rng.uniform(0.0, 0.05))
+        assert CR.unreachable(pops, 1000.0, legal, tol) == []
+        # Tighter, each listed county really has no N in F within t of 1.
+        tight = float(rng.uniform(0.0, legal))
+        for c, r, f in CR.unreachable(pops, 1000.0, legal, tight):
+            assert f == CR.fits(r, legal) and f
+            assert all(abs(r / n - 1.0) > tight for n in f)
 
 
 @pytest.mark.parametrize("tol", TOLERANCES)
@@ -621,3 +661,37 @@ def test_the_perf_log_has_the_rule_columns(tmp_path):
     assert [(r["rule_phase"], r["rule_V"], r["rule_cap"], r["rule_rejects"])
             for r in rows[:3]] == [("ramp", "7", "6", "12"),
                                    ("lock", "5", "5", "3"), ("", "", "", "")]
+
+
+@needs_map
+def test_classes_come_from_the_legal_variation_not_the_run_tolerance(
+        runner, tmp_path, monkeypatch, caplog):
+    """Nine districts at a 1% run tolerance: Mecklenburg (r 0.962) and Wake
+    (r 0.974) are exact fits of one district at the 5% legal variation --
+    each must be its own district -- but no district that size is within 1%
+    of ideal, so the run warns that the rule cannot reach zero."""
+    monkeypatch.setenv("MOSAIC_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MOSAIC_PERF", "0")
+    k, tol = 9, 0.01
+    counties, pops = runner.county_array, runner.populations
+    ideal = pops.sum() / k
+    county_pops = np.bincount(counties, weights=pops)
+    expected = CR.unreachable(county_pops, ideal, 0.05, tol)
+    assert len(expected) == 2 and all(f == [1] for _c, _r, f in expected)
+    # At the run tolerance they would not be exact fits at all.
+    run_kind = CR.classify(county_pops, ideal, tol)[0]
+    assert all(run_kind[c] == CR.SMALL for c, _r, _f in expected)
+    with caplog.at_level("WARNING", logger="mosaic"):
+        state = _run(runner, rule=CR.CountyRuleConfig(enabled=True),
+                     iterations=150, districts=k, tolerance=tol)
+    assert state.rule_legal == pytest.approx(0.05)
+    assert state.rule_unreachable == tuple(c for c, _r, _f in expected)
+    names = runner.county_names or []
+    warned = [r.getMessage() for r in caplog.records
+              if "cannot reach zero" in r.getMessage()]
+    assert len(warned) == 1
+    for c, _r, _f in expected:
+        assert (names[c] if c < len(names) else str(c)) in warned[0]
+    # V is counted with the legal variation's classes.
+    assert state.rule_V == CR.count_violations(
+        state.current_assignment, counties, pops, k, ideal, 0.05)

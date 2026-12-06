@@ -106,7 +106,7 @@ def test_violations_match_brute_force_and_the_rule_options_v(seed):
     co, pops, k, plans = _random_plans(seed, counties=12, k=6)
     tally = CountyTally(co, pops)
     for i, plan in enumerate(plans):
-        t = (0.01, 0.05, 0.10)[i % 3]           # the tolerance can change too
+        t = (0.01, 0.05, 0.10)[i % 3]           # the legal variation can change too
         tally.update(plan, k, t)
         want = brute_violations(plan, co, pops, k, t)
         assert {c: int(tally.violations[c]) for c in want} == want
