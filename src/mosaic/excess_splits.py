@@ -7,16 +7,9 @@ Two counts, both from one county x district tally:
 
       excess[c] = max(0, touching[c] - ceil(P_c / I))
 
-* Texas House county rule violations, the V of mosaic.county_rule:
-
-      small county (P_c <= I): touching - 1
-      large county (P_c >  I): excess_c + max(0, crossing_c - 1)
-
-  where crossing_c counts districts in c that are not wholly inside c. Its
-  offending pieces are the ones whose precincts would have to move: in a
-  small county every piece but the largest; in a large one the smallest
-  excess_c pieces plus every crossing piece but the largest crossing one.
-  A piece is the precincts of one district inside one county.
+* Texas House county rule violations, the V of mosaic.county_rule, with
+  its classes (Exact fit, Small, Surplus) and offending pieces; see that
+  module for the definitions and their legal basis.
 
 The tally is mosaic.county_rule's RuleTally, which the rule keeps up to date
 move by move, plus the population of each piece. CountyTally advances both
@@ -32,10 +25,17 @@ from __future__ import annotations
 import numpy as np
 from numba import njit
 
-from mosaic.county_rule import RuleTally
+from mosaic.county_rule import (
+    RuleTally,
+    offending_pieces,
+    piece_populations,
+    rows_from,
+    violation_histogram,
+)
 
-# (lowest count in the bin, label, RGB). A county is coloured by the last bin
-# its count reaches; both layers use it. Opaque, so a line reads over any fill.
+# The shared red ramp: (lowest count in the bin, label, RGB). A county is
+# coloured by the last bin its count reaches; both layers, the County Rule
+# status widget's histogram and its legend use it. Opaque, so a line reads over any fill.
 EXCESS_BINS = (
     (1, "1", (244, 150, 140)),      # light red
     (2, "2", (222, 60, 50)),        # medium red
@@ -83,27 +83,6 @@ def _move_pops(old, new, county_ids, pops, piece_pop):
             piece_pop[c, b] += pops[i]
 
 
-def offending_pieces(cells, piece_pop, district_counties, large, allowed):
-    """(C, D) bool: the pieces each county's violations ask to move."""
-    n_counties, _ = cells.shape
-    out = np.zeros(cells.shape, dtype=bool)
-    for c in range(n_counties):
-        ds = np.flatnonzero(cells[c] > 0)
-        if len(ds) <= 1:
-            continue
-        # Largest first; ties to the lower district number, so it is stable.
-        order = ds[np.lexsort((ds, -piece_pop[c, ds]))]
-        if not large[c]:
-            out[c, order[1:]] = True
-            continue
-        excess = max(0, len(ds) - int(allowed[c]))
-        if excess:
-            out[c, order[len(order) - excess:]] = True
-        crossing = [d for d in order if district_counties[d] > 1]
-        out[c, crossing[1:]] = True
-    return out
-
-
 class CountyTally:
     """Per-county counts for the plan most recently given to ``update``."""
 
@@ -113,6 +92,7 @@ class CountyTally:
         self._tally = None
         self._plan = None
         self._n_districts = 0
+        self.tolerance = None
         self.piece_pop = None
         self.allowed = None            # Classic Splitting's ceil(P / I)
         self.excess = None
@@ -125,23 +105,31 @@ class CountyTally:
                 and np.array_equal(np.asarray(populations, dtype=np.float64),
                                    self.populations))
 
-    def update(self, assignment, n_districts: int) -> "CountyTally":
+    def update(self, assignment, n_districts: int,
+               tolerance: float = 0.0) -> "CountyTally":
         """Advance to ``assignment``: from the last plan when it has the same
-        districts, rebuilt otherwise."""
+        districts, rebuilt otherwise. ``tolerance`` is the run's population
+        tolerance, which decides the county rule's classes."""
         plan = np.ascontiguousarray(assignment, dtype=np.int32)
         n_districts = max(int(n_districts), int(plan.max()) + 1 if len(plan) else 0)
         if (self._tally is None or n_districts != self._n_districts
                 or len(plan) != len(self._plan)):
             ideal = float(self.populations.sum()) / max(n_districts, 1)
             self._tally = RuleTally(self.county_ids, self.populations,
-                                    n_districts, ideal, plan)
+                                    n_districts, ideal, tolerance, plan)
             self._n_districts = n_districts
+            self.tolerance = float(tolerance)
             self.allowed = allowances(self._tally.county_pops, ideal)
-            n_counties = len(self._tally.county_pops)
-            flat = self.county_ids.astype(np.int64) * n_districts + plan
-            self.piece_pop = np.bincount(
-                flat, weights=self.populations,
-                minlength=n_counties * n_districts).reshape(n_counties, n_districts)
+            self.piece_pop = piece_populations(
+                plan, self.county_ids, self.populations,
+                len(self._tally.county_pops), n_districts)
+        elif float(tolerance) != self.tolerance:
+            self.tolerance = float(tolerance)
+            self._tally.reclassify(tolerance)
+            if not np.array_equal(plan, self._plan):
+                self._tally.move(self._plan, plan)
+                _move_pops(self._plan, plan, self.county_ids,
+                           self.populations, self.piece_pop)
         elif not np.array_equal(plan, self._plan):
             self._tally.move(self._plan, plan)
             _move_pops(self._plan, plan, self.county_ids, self.populations,
@@ -172,19 +160,27 @@ class CountyTally:
     def V(self) -> int:
         return int(self._tally.V)
 
+    @property
+    def rule(self) -> RuleTally:
+        return self._tally
+
     def inside(self) -> np.ndarray:
         """Districts wholly inside each county."""
-        t = self._tally
-        whole = t.district_counties == 1
-        return ((t.cells > 0) & whole[None, :]).sum(axis=1)
+        return self._tally.inside()
+
+    def contested(self) -> np.ndarray:
+        return self._tally.contested()
+
+    def histogram(self) -> list[int]:
+        """Contested counties with 0, 1, 2, 3+ violations."""
+        return violation_histogram(self._tally.viol, self.contested())
 
     def pieces(self) -> np.ndarray:
         """(C, D) bool: the rule's offending pieces."""
         if self._pieces is None:
             t = self._tally
             self._pieces = offending_pieces(t.cells, self.piece_pop,
-                                            t.district_counties, t.large,
-                                            t.allowed)
+                                            t.district_counties, t.kind)
         return self._pieces
 
     def excess_rows(self) -> list[dict]:
@@ -198,24 +194,6 @@ class CountyTally:
         return rows
 
     def rule_rows(self) -> list[dict]:
-        """Counties with violations > 0, most first, then most people; each
-        with its offending pieces as [(district, population)], largest first."""
-        t = self._tally
-        inside = self.inside()
-        pieces = self.pieces()
-        rows = []
-        for c in np.flatnonzero(t.viol > 0):
-            ds = np.flatnonzero(pieces[c])
-            frags = sorted(((int(d), float(self.piece_pop[c, d])) for d in ds),
-                           key=lambda f: (-f[1], f[0]))
-            touching = int(t.touches[c])
-            rows.append({
-                "county": int(c), "population": float(t.county_pops[c]),
-                "allowed": int(t.allowed[c]), "touching": touching,
-                "inside": int(inside[c]), "crossing": touching - int(inside[c]),
-                "violations": int(t.viol[c]), "pieces": frags,
-            })
-        rows.sort(key=lambda r: (-r["violations"], -r["population"], r["county"]))
-        return rows
-
-
+        """Counties with violations > 0, most first, then most people (see
+        mosaic.county_rule.rows_from)."""
+        return rows_from(self._tally, self.piece_pop, self.pieces())

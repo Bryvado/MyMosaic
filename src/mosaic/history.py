@@ -436,9 +436,17 @@ def _epoch_series() -> frozenset:
 
 EPOCH_SERIES: frozenset = _epoch_series()
 
+# ── Texas House county rule ──────────────────────────────────────────────────
+# Offered as `extra` only while the rule is on: V, and the highest V the
+# ratchet lets a proposal have (cap + slack; NaN in Free). The County Rule
+# status widget's sparkline reads them.
+
+RULE_V = "rule_v_history"
+RULE_LIMIT = "rule_limit_history"
+
 # Every series a run can record.
 ALL_SERIES: frozenset = (frozenset(_FIELDS) | {TEMPERATURE, ACCEPTANCE}
-                         | EPOCH_SERIES)
+                         | EPOCH_SERIES | {RULE_V, RULE_LIMIT})
 
 
 def wanted_keys(score_config, extra: Iterable[str] = ()) -> frozenset:

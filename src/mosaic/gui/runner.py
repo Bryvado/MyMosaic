@@ -26,6 +26,8 @@ from mosaic.graph import (
 from mosaic.gui.state import AlgorithmStatus, SharedState
 from mosaic.history import (
     EFFECTIVE_OBJECTIVES,
+    RULE_LIMIT,
+    RULE_V,
     SCORE,
     influence_series,
     steer_weight_series,
@@ -899,6 +901,8 @@ class AlgorithmRunner:
                     f"Tolerance Ratchet: tightened to {target*100:.3f}% at iter "
                     f"{iteration} (max dev {current_ps.pop_dev_max:.3f}%)"
                 )
+                if rule is not None:
+                    _rule_reclassify()
 
         worse_window: deque[int] = deque(maxlen=_ACCEPTANCE_WINDOW)
         # Opened once the first plan is scored (the term list comes from it);
@@ -1039,13 +1043,25 @@ class AlgorithmRunner:
                     log.warning("Texas House county rule needs a County "
                                 "column; running without it.")
                 else:
+                    # Classified at the run's tolerance; again whenever the
+                    # Tolerance Ratchet tightens it (_rule_reclassify).
                     tally = CR.RuleTally(self.county_array, self.populations,
-                                         num_districts, ideal_pop, assignment)
+                                         num_districts, ideal_pop,
+                                         active_tolerance, assignment)
                     _best_V = tally.V
                     rule = CR.RuleSchedule(
                         rule_config, max_iterations,
                         start_locked=(hot_start_assignment is not None
                                       and tally.V == 0))
+                    _counts = np.bincount(tally.kind, minlength=3)
+                    log.info(
+                        "County rule: %d exact-fit, %d small and %d surplus "
+                        "counties at %.2f%% tolerance.",
+                        _counts[CR.EXACT], _counts[CR.SMALL],
+                        _counts[CR.SURPLUS], active_tolerance * 100)
+                    self.state.update(rule_ramp_iter=rule.ramp_iter,
+                                      rule_lock_iter=rule.lock_iter,
+                                      rule_tolerance=active_tolerance)
                     if rule.start_locked:
                         log.info("County rule: the starting plan has no "
                                  "violations, so the run begins in Lock.")
@@ -1066,8 +1082,30 @@ class AlgorithmRunner:
                 if shown != _rule_shown:
                     _rule_shown = shown
                     self.state.update(rule_phase=rule.phase, rule_V=tally.V,
-                                      rule_cap=rule.cap,
+                                      rule_cap=rule.cap, rule_limit=rule.limit,
                                       rule_rejects=rule.rejects)
+
+            def _rule_reclassify() -> None:
+                """The Tolerance Ratchet changed t: classify the counties
+                again, and count the best plan again under the new classes."""
+                nonlocal _best_V
+                before = tally.V
+                tally.reclassify(active_tolerance)
+                self.state.update(rule_tolerance=active_tolerance)
+                if tally.V != before:
+                    log.info("County rule: reclassified at %.3f%% tolerance; "
+                             "V %d -> %d", active_tolerance * 100, before,
+                             tally.V)
+                rule.took(tally.V)
+                with self.state._lock:
+                    best = self.state.best_assignment
+                if best is not None:
+                    _best_V = CR.count_violations(
+                        best, self.county_array, self.populations,
+                        num_districts, ideal_pop, active_tolerance)
+                    if rule.ranked:
+                        self.state.update(best_rule_V=_best_V)
+                _publish_rule()
 
             def _rule_phase_end(phase: str, at: int) -> None:
                 """Note V as ``phase`` ends, for the run's report."""
@@ -1312,7 +1350,7 @@ class AlgorithmRunner:
                 if rule is not None and best_assignment is not None:
                     _best_V = CR.count_violations(
                         best_assignment, self.county_array, self.populations,
-                        num_districts, ideal_pop)
+                        num_districts, ideal_pop, active_tolerance)
                 if (current_ps.total < best_total
                         if rule is None or not rule.ranked else
                         (tally.V, current_ps.total) < (_best_V, best_total)):
@@ -1402,6 +1440,7 @@ class AlgorithmRunner:
                     history=self.state.history,
                     rule_phase=rule.phase if rule is not None else None,
                     rule_V=tally.V if rule is not None else None,
+                    rule_cap=rule.cap if rule is not None else None,
                     rule_rejects=rule.rejects if rule is not None else None,
                 )
 
@@ -1691,7 +1730,12 @@ class AlgorithmRunner:
                         iteration, current_ps,
                         ann.temperature if ann is not None else None,
                         _accept_rate,
-                        extra={**_epoch_values, SCORE: _current_base})
+                        extra=({**_epoch_values, SCORE: _current_base}
+                               if rule is None else
+                               {**_epoch_values, SCORE: _current_base,
+                                RULE_V: tally.V,
+                                RULE_LIMIT: (float("nan") if rule.limit is None
+                                             else rule.limit)}))
                     if ann is not None:
                         self.state.current_temperature = ann.temperature
                         self.state.accepted_worse = ann.accepted_worse
