@@ -373,6 +373,7 @@ class MenuMixin:
         ("county_rule", "start_weight", "_rule_weight_start"),
         ("county_rule", "end_weight", "_rule_weight_end"),
         ("county_rule", "legal_variation_pct", "_rule_legal"),
+        ("county_rule", "repair_rate", "_rule_repair_rate"),
     )
 
     # The one preset value that is a word rather than a number.

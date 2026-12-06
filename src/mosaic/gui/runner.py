@@ -35,6 +35,7 @@ from mosaic.history import (
 from mosaic.io.inspect import ShapefileConfig, ShapefileInspection, inspect_shapefile
 from mosaic.paths import output_dir
 from mosaic.recom import create_initial_partition
+from mosaic.recom import repair as RP
 from mosaic.recom.annealing import (
     accept_proposal,
     cool_temperature,
@@ -1038,6 +1039,8 @@ class AlgorithmRunner:
             rule = tally = None
             _best_V = None
             _rule_shown = None
+            _repair_ctx = _repair_rate = _repairs = None
+            _repair_p = 0.0
             if rule_config is not None and rule_config.enabled:
                 if self.county_array is None:
                     log.warning("Texas House county rule needs a County "
@@ -1066,6 +1069,15 @@ class AlgorithmRunner:
                     self.state.update(rule_ramp_iter=rule.ramp_iter,
                                       rule_lock_iter=rule.lock_iter,
                                       rule_legal=_legal)
+                    # Repair moves (mosaic.recom.repair): per-county caches,
+                    # the proposal rate and the recent-repairs window.
+                    _repair_ctx = RP.RepairContext(ctx, self.county_array,
+                                                   self.populations)
+                    _repair_rate = RP.RepairRate(rule_config.repair_rate)
+                    _repairs = RP.RepairLog()
+                    log.info("County rule repairs: rate %.3f at Lock, from "
+                             "%.3f at Ramp start.", _repair_rate.rate_lock,
+                             min(RP.RATE_RAMP_START, _repair_rate.rate_lock))
                     if rule.start_locked:
                         log.info("County rule: the starting plan has no "
                                  "violations, so the run begins in Lock.")
@@ -1082,12 +1094,14 @@ class AlgorithmRunner:
             def _publish_rule() -> None:
                 """Put the rule's readout on the state when it has changed."""
                 nonlocal _rule_shown
-                shown = (rule.phase, tally.V, rule.cap, rule.rejects)
+                repairs = _repairs.counts(self.state.current_iteration)
+                shown = (rule.phase, tally.V, rule.cap, rule.rejects, repairs)
                 if shown != _rule_shown:
                     _rule_shown = shown
                     self.state.update(rule_phase=rule.phase, rule_V=tally.V,
                                       rule_cap=rule.cap, rule_limit=rule.limit,
-                                      rule_rejects=rule.rejects)
+                                      rule_rejects=rule.rejects,
+                                      rule_repairs=repairs)
 
             _rule_unreached: set = set()
 
@@ -1571,7 +1585,33 @@ class AlgorithmRunner:
                     _flip_p = flip_rate_curve(_progress, flip_midpoint, _FLIP_STEEPNESS)
                 else:
                     _flip_p = 0.0
-                if flip_enabled and np.random.random() < _flip_p:
+                # A repair move (mosaic.recom.repair) comes first: only with
+                # the rule on and V > 0, at the phase's rate. With the rule
+                # off or V = 0 this draws nothing, so such a run is the run it
+                # always was.
+                _repair_p = 0.0
+                if rule is not None and tally.V > 0:
+                    _repair_p = _repair_rate.probability(
+                        rule.phase, iteration, rule.ramp_iter, rule.lock_iter)
+                if _repair_p > 0.0 and np.random.random() < _repair_p:
+                    _move, _move_i = "repair", PF.REPAIR
+                    perf.lap(PF.CONTROL)
+                    _t0 = time.perf_counter()
+                    _repaired = RP.propose_repair(
+                        _repair_ctx, assignment, tally, ideal_pop,
+                        active_tolerance, locked=locked_districts)
+                    _slow = _repair_rate.observe(
+                        (time.perf_counter() - _t0) * 1000.0)
+                    if _slow:
+                        log.info(_slow)
+                    valid = _repaired is not None
+                    _repairs.tried_at(iteration, valid)
+                    if valid:
+                        new_assignment = _repaired
+                        new_cut_indices = ctx.compute_cut_edges(new_assignment)
+                    else:
+                        new_assignment, new_cut_indices = assignment, cut_edge_indices
+                elif flip_enabled and np.random.random() < _flip_p:
                     _move, _move_i = "flip", PF.FLIP
                     perf.lap(PF.CONTROL)
                     new_assignment, valid, new_cut_indices = flip_step_ig(
@@ -1697,6 +1737,9 @@ class AlgorithmRunner:
                     _current_base = _base_total(current_ps)
                     if rule is not None:
                         rule.took(_v_prop)
+                        if _move_i == PF.REPAIR:
+                            _repairs.accepted_at()
+                            perf.repaired(_v_cur - _v_prop)
                     # Built before the update rather than inside its argument
                     # list, so the plan copy and the breakdown are timed as
                     # taking the plan and the update as the update.

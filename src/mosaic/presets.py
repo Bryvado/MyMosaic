@@ -108,7 +108,8 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
     "county_rule": {"enabled": (False, None), "ramp_start_pct": (30, None),
                     "lock_pct": (70, None), "start_weight": (0.0, None),
                     "end_weight": (50.0, None),
-                    "legal_variation_pct": (5.0, None)},
+                    "legal_variation_pct": (5.0, None),
+                    "repair_rate": (0.25, None)},
 }
 
 
@@ -143,6 +144,7 @@ NUMERIC_BOUNDS = {
     ("county_rule", "start_weight"): (0.0, math.inf),
     ("county_rule", "end_weight"): (1.0, math.inf),
     ("county_rule", "legal_variation_pct"): (0.0, 50.0),
+    ("county_rule", "repair_rate"): (0.0, 1.0),
 }
 
 
@@ -277,7 +279,8 @@ def run_settings(preset: dict[str, dict[str, Any]]) -> dict[str, Any]:
                 lock=cr["lock_pct"] / 100.0,
                 weight_start=float(cr["start_weight"]),
                 weight_end=float(cr["end_weight"]),
-                legal_variation=float(cr["legal_variation_pct"]) / 100.0)}
+                legal_variation=float(cr["legal_variation_pct"]) / 100.0,
+                repair_rate=float(cr["repair_rate"]))}
 
 
 def to_score_config(preset: dict[str, dict[str, Any]], **overrides: Any) -> ScoreConfig:

@@ -55,8 +55,10 @@ def test_off_by_default_and_the_controls_fold_away(app):
     assert default_preset()["county_rule"]["legal_variation_pct"] == 5.0
     # Run-level settings: locked while a run is in flight.
     for attr in ("_rule_enabled", "_rule_ramp", "_rule_lock",
-                 "_rule_weight_start", "_rule_weight_end", "_rule_legal"):
+                 "_rule_weight_start", "_rule_weight_end", "_rule_legal",
+                 "_rule_repair_rate"):
         assert attr in app._RUN_LOCKED_WIDGETS
+    assert dpg.get_value(app._rule_repair_rate) == pytest.approx(0.25)
 
 
 def test_the_sliders_keep_lock_after_ramp_start(app):
@@ -76,7 +78,8 @@ def test_the_option_reaches_the_run_presets_and_snapshots(loaded):
     preset = default_preset()
     preset["county_rule"] = {"enabled": True, "ramp_start_pct": 20,
                              "lock_pct": 60, "start_weight": 1.5,
-                             "end_weight": 80.0, "legal_variation_pct": 7.5}
+                             "end_weight": 80.0, "legal_variation_pct": 7.5,
+                             "repair_rate": 0.4}
     try:
         app._apply_preset(preset)
         assert dpg.get_value(app._rule_enabled) is True
@@ -87,7 +90,7 @@ def test_the_option_reaches_the_run_presets_and_snapshots(loaded):
         assert app._capture_run_settings()
         assert app.state.county_rule == CR.CountyRuleConfig(
             enabled=True, ramp_start=0.2, lock=0.6, weight_start=1.5,
-            weight_end=80.0, legal_variation=0.075)
+            weight_end=80.0, legal_variation=0.075, repair_rate=0.4)
         # Without a County column the option cannot be on.
         county = app.runner.county_array
         app.runner.county_array = None

@@ -128,6 +128,20 @@ class CountyRuleMixin:
                     "How many times the start weight a violation costs by "
                     "Lock. The weight grows geometrically across Ramp.",
                 )
+                self._rule_repair_rate = dpg.add_input_double(
+                    label="Repair rate at Lock", default_value=0.25,
+                    min_value=0.0, max_value=1.0, min_clamped=True,
+                    max_clamped=True, width=120, step=0, format="%.2f",
+                )
+                self._tooltip(
+                    self._rule_repair_rate,
+                    "Share of iterations in Lock that propose a repair move: "
+                    "every district touching a county with violations is "
+                    "re-drawn at once so the county meets the rule, then "
+                    "scored and accepted like any other proposal. Ramp "
+                    "rises to this from 0.02; Free proposes none. Lowered "
+                    "automatically when attempts average over 50 ms.",
+                )
 
     def _build_county_rule_panel(self) -> None:
         width = sum(w for _, w, _ in _RULE_COLS) + 56   # columns + chrome
@@ -173,6 +187,10 @@ class CountyRuleMixin:
                     dpg.bind_item_font(self._rule_status_v, font)
                 self._rule_status_ideal = self.theme.text("ideal: 0", "muted")
             self._rule_status_phase = dpg.add_text("Phase: --")
+            self._rule_status_repairs = dpg.add_text(
+                "Repairs: 0 tried / 0 valid / 0 accepted")
+            self._tooltip(self._rule_status_repairs,
+                          "Repair moves over the last 10,000 iterations.")
             with dpg.group(horizontal=True):
                 self._rule_status_dev = dpg.add_text("Total deviation --")
                 self.theme.text(
@@ -209,6 +227,7 @@ class CountyRuleMixin:
             weight_start=float(dpg.get_value(self._rule_weight_start)),
             weight_end=float(dpg.get_value(self._rule_weight_end)),
             legal_variation=float(dpg.get_value(self._rule_legal)) / 100.0,
+            repair_rate=float(dpg.get_value(self._rule_repair_rate)),
         )
 
     # ── Callbacks ─────────────────────────────────────────────────────────────
@@ -280,6 +299,11 @@ class CountyRuleMixin:
             dpg.set_value(self._rule_txt, line)
             dpg.configure_item(self._rule_txt, show=bool(line))
         self._update_rule_reach_warning()
+        tried, valid, taken = self.state.get("rule_repairs")[0]
+        repairs = (f"Repairs: {tried:,} tried / {valid:,} valid / "
+                   f"{taken:,} accepted")
+        if repairs != dpg.get_value(self._rule_status_repairs):
+            dpg.set_value(self._rule_status_repairs, repairs)
         self._update_county_rule_status()
         self._update_county_rule_view()
 

@@ -560,6 +560,8 @@ def test_a_compliant_starting_plan_runs_locked_from_the_first_iteration(
     assert set(state.rule_report) == {CR.LOCK}
     assert {phase for phase, _ in trace} <= {CR.LOCK}
     assert state.rule_V == 0 and state.best_rule_V == 0
+    # V = 0 throughout, so no repair move was ever proposed.
+    assert state.rule_repairs == (0, 0, 0)
     for _, plan in trace:
         assert CR.brute_force_violations(plan, runner.county_array,
                                          runner.populations, ideal, 0.30) == 0
