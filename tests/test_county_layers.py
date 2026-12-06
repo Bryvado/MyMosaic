@@ -394,7 +394,13 @@ def test_clicking_a_piece_outlines_its_district(loaded):
 
 
 def _seeded_run(app, iterations=600):
-    """A seeded run, with the interface's frames running beside it."""
+    """A seeded run, with the interface's frames running beside it.
+
+    The run is held at its first iteration while a frame draws the map, then
+    let go with frames still running. Without the hold, a run that finishes
+    between two frames -- 600 iterations can, when one frame is a slow draw
+    -- is never drawn while in flight, and the layers go untested.
+    """
     from mosaic.scoring import ScoreConfig
     state = app.state
     state.reset_run()
@@ -404,8 +410,30 @@ def _seeded_run(app, iterations=600):
         score_config=ScoreConfig(weight_holistic_compactness=50.0),
         hot_start_assignment=None, hot_start_locked_districts=(),
     )
+    # Pause as the first iteration asks for its controls: the run's own
+    # thread, so no frame can fall between. (Pausing any earlier, while the
+    # starting plan is drawn, would cancel the run instead.)
+    take_control = state.take_control
+
+    def pause_once():
+        del state.take_control
+        state.request_pause()
+        return take_control()
+
+    state.take_control = pause_once
     thread = threading.Thread(target=app.runner.run_algorithm, daemon=True)
-    thread.start()
+    try:
+        thread.start()
+        assert _pump(app, lambda: state.status is AlgorithmStatus.PAUSED
+                     or not thread.is_alive()), "the run never paused"
+    finally:
+        state.__dict__.pop("take_control", None)
+    assert thread.is_alive(), state.error_message or "the run ended unpaused"
+    # The redraw the runner asks for on its interval, asked for now: the
+    # frame that takes it draws the plan in flight, layers and all.
+    state.update(map_needs_update=True)
+    assert _pump(app, lambda: not state.map_needs_update)
+    state.request_resume()
     while thread.is_alive():
         app.run_frame()
     assert state.status is AlgorithmStatus.COMPLETED, state.error_message
@@ -476,7 +504,11 @@ def test_a_run_not_started_from_the_controls_is_not_reweighted_to_them(loaded):
         app._tick_live_reweight()
 
     try:
+        # Between runs the interface ticks with nothing in flight; start
+        # from that, not from whatever the last test's run left behind.
         state.reset_run()
+        state.update(status=AlgorithmStatus.IDLE)
+        app._tick_live_reweight()
         state.update(score_config=ScoreConfig(weight_holistic_compactness=50.0),
                      status=AlgorithmStatus.RUNNING)
         assert app._build_score_config() != state.score_config
