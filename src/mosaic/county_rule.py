@@ -135,6 +135,10 @@ class CountyRuleConfig:
     # v: classifies the counties and defines F. The run's tolerance still
     # governs moves.
     legal_variation: float = DEFAULT_LEGAL_VARIATION
+    # p_repair at Lock (mosaic.recom.repair): the share of iterations that
+    # propose a repair move rather than an ordinary one while V > 0. Ramp
+    # rises to it from 0.02; Free proposes none.
+    repair_rate: float = 0.25
 
 
 # ── Classification ───────────────────────────────────────────────────────────

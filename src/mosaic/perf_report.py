@@ -22,7 +22,7 @@ import json
 import sys
 from pathlib import Path
 
-MOVES = ("recom2", "recom3", "flip")
+MOVES = ("recom2", "recom3", "flip", "repair")
 # Every column that is a share of a window's time, with the words the report
 # uses for it. Kept here rather than imported so this module needs nothing
 # from the rest of the package but the output folder.

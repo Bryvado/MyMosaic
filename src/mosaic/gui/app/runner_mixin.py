@@ -183,7 +183,7 @@ class RunnerMixin:
         "_reanchor_mode", "_reanchor_gamma", "_reanchor_clamp",
         "_reanchor_damping",
         "_rule_enabled", "_rule_ramp", "_rule_lock", "_rule_weight_start",
-        "_rule_weight_end", "_rule_legal",
+        "_rule_weight_end", "_rule_legal", "_rule_repair_rate",
     )
 
     def _live_run_active(self) -> bool:

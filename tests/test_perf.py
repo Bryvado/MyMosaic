@@ -350,6 +350,9 @@ def test_a_run_writes_its_log_and_closes_it(runner, tmp_path, monkeypatch):
         proposed = sum(int(r[f"{move}_proposed"]) for r in rows)
         valid = sum(int(r[f"{move}_valid"]) for r in rows)
         accepted = sum(int(r[f"{move}_accepted"]) for r in rows)
+        if move == "repair":            # only with the county rule on
+            assert proposed == 0
+            continue
         assert proposed > 0, f"no {move} proposal was counted"
         assert accepted <= valid <= proposed
     assert sum(int(r[f"{m}_proposed"]) for m in PF.MOVES for r in rows) == 3000

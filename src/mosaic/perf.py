@@ -53,8 +53,8 @@ TRACEMALLOC_TOP = 15
 # not -- because the two cost very different amounts: a failed proposal has
 # used every attempt it was allowed, and a rising share of them is the usual
 # way a run slows down.
-MOVES: tuple[str, ...] = ("recom2", "recom3", "flip")
-RECOM2, RECOM3, FLIP = range(3)
+MOVES: tuple[str, ...] = ("recom2", "recom3", "flip", "repair")
+RECOM2, RECOM3, FLIP, REPAIR = range(4)
 
 # Every other stretch of the loop. `lap` takes one of these indices.
 BUCKETS: tuple[str, ...] = (
@@ -97,6 +97,9 @@ def _columns() -> list[str]:
         cols += [f"{m}_proposed", f"{m}_valid", f"{m}_accepted", f"{m}_s",
                  f"{m}_invalid_s", f"{m}_ms"]
     cols += ["flip_attempts_mean", "flip_attempts_max"]
+    # County rule repair moves: attempts (= repair_proposed), the ones that
+    # produced a plan, the ones taken, and the violations they removed.
+    cols += ["repair_attempts", "repair_V_drop"]
     cols += [f"recom3_{k}" for k in N3_STATS]
     cols += ["score_calls", "score_s", "score_ms", "cache_propose_s"]
     cols += [f"{b}_s" for b in BUCKETS if b not in ("score", "cache_propose")]
@@ -289,6 +292,7 @@ class PerfLog:
         self._score_calls = 0
         self._flip_attempts = 0
         self._flip_attempts_max = 0
+        self._repair_v_drop = 0
 
     # ── Opening ──────────────────────────────────────────────────────────────
 
@@ -358,6 +362,10 @@ class PerfLog:
 
     def accepted(self, move: int) -> None:
         self._accepted[move] += 1
+
+    def repaired(self, v_drop: int) -> None:
+        """An accepted repair removed ``v_drop`` violations."""
+        self._repair_v_drop += int(v_drop)
 
     def due(self) -> bool:
         """Whether the window has run its length, as of the last mark."""
@@ -430,6 +438,8 @@ class PerfLog:
         cells["flip_attempts_mean"] = (self._flip_attempts / flips
                                        if flips else "")
         cells["flip_attempts_max"] = self._flip_attempts_max if flips else ""
+        cells["repair_attempts"] = self._proposed[REPAIR]
+        cells["repair_V_drop"] = self._repair_v_drop
         for key in N3_STATS:
             total = self.n3_stats.get(key, 0)
             cells[f"recom3_{key}"] = total - self._n3_seen[key]
@@ -533,6 +543,7 @@ class NullPerfLog:
     def proposed(self, move: int, valid: bool) -> None: ...
     def scored(self) -> None: ...
     def accepted(self, move: int) -> None: ...
+    def repaired(self, v_drop: int) -> None: ...
     def due(self) -> bool: return False
     def row(self, **gauges) -> None: ...
     def resume(self) -> None: ...

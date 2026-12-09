@@ -91,6 +91,8 @@ class SharedState:
     rule_legal: Optional[float] = None       # the legal variation v the classes use
     # Exact fit counties the run's tolerance cannot divide into any N in F.
     rule_unreachable: tuple = ()
+    # Repair moves (tried, valid, accepted) over the last 10,000 iterations.
+    rule_repairs: tuple = (0, 0, 0)
     rule_rejects: int = 0
     best_rule_V: Optional[int] = None
     # {phase: {"V": ..., "iteration": ...}} at the end of each phase.
@@ -260,6 +262,7 @@ class SharedState:
             self.rule_lock_iter = None
             self.rule_legal = None
             self.rule_unreachable = ()
+            self.rule_repairs = (0, 0, 0)
             self.rule_rejects = 0
             self.best_rule_V = None
             self.rule_report = {}
