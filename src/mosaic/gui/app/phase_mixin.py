@@ -180,6 +180,8 @@ class PhaseMixin:
             active.add("pp_history")
         if cfg.weight_reock or cfg.weight_holistic_compactness:
             active.add("reock_history")
+        if cfg.weight_total_perimeter:
+            active.add("total_perimeter_history")
         if cfg.weight_holistic_splitting:
             active.add("holistic_splitting_history")
         if cfg.weight_county_excess or cfg.weight_county_unified:

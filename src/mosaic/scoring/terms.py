@@ -134,6 +134,9 @@ _TERMS: tuple[tuple[str, str, str, object], ...] = (
     ("community_congruence", "Community Dispersion",
      "weight_community_congruence",
      lambda ps, cfg: ps.community_congruence),
+    # Appended, not grouped with the shape scores: positions are addressed.
+    ("total_perimeter", "Total Perimeter", "weight_total_perimeter",
+     lambda ps, cfg: ps.total_perimeter_penalty),
 )
 
 # Every term key, in the fixed order. Nothing a run records may depend on
@@ -167,6 +170,7 @@ TERM_SHORT: dict[str, str] = {
     "representation": "Opportunity",
     "minority_cohesion": "Severance",
     "community_congruence": "Dispersion",
+    "total_perimeter": "Perimeter",
 }
 # key -> the ScoreConfig field that switches the term on.
 TERM_WEIGHT_FIELD: dict[str, str] = {key: field

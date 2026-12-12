@@ -140,6 +140,7 @@ class SetupMixin:
         self._build_dem_seats_panel()
         self._build_pp_panel()
         self._build_reock_panel()
+        self._build_tp_panel()
         self._build_representation_panel()
         self._build_minority_cohesion_panel()
         self._build_community_congruence_panel()
@@ -317,6 +318,10 @@ class SetupMixin:
                     self._panel_reock_item = dpg.add_menu_item(
                         label="Reock", check=True, default_value=False,
                         callback=self._on_panel_reock_toggle,
+                    )
+                    self._panel_tp_item = dpg.add_menu_item(
+                        label="Total Perimeter", check=True, default_value=False,
+                        callback=self._on_panel_tp_toggle,
                     )
                     dpg.add_separator()
                     # ── Misc: county, population, least-change ──
@@ -523,6 +528,10 @@ class SetupMixin:
                         self._build_setup_line(
                             "Loaded", lambda: self.theme.text(
                                 "no map", "muted"), "_shp_info")
+                        # Load-time CRS note: perimeter-based scores read a
+                        # geographic map in degrees. Hidden on projected maps.
+                        self._crs_warning_lbl = self.theme.text(
+                            "", "warning", show=False, wrap=_SETUP_W - 24)
                         self._build_setup_line(
                             "Start from", lambda: self.theme.text(
                                 "Random partition", "body"), "_hot_start_info")

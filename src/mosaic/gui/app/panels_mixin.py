@@ -48,6 +48,21 @@ class PanelsMixin:
                         dpg.add_line_series([], [], label="1cd ceiling", tag="cs_clean_max",
                                             segments=True)
             self._style_county_lines("cs_clean_series", "cs_clean_max", "cs_excess_series")
+            # Wasserman county rule: total splits against the k - 1 cap, and
+            # the whole-district shortfall. Shown instead of the group above.
+            with dpg.group(tag="cs_wass_grp", show=False):
+                with dpg.plot(height=-1, width=-1, no_menus=True):
+                    dpg.add_plot_legend()
+                    dpg.add_plot_axis(dpg.mvXAxis, label="Iteration", tag="cs_wass_x")
+                    with dpg.plot_axis(dpg.mvYAxis, label="Count", tag="cs_wass_y"):
+                        dpg.add_line_series([], [], label="Total splits",
+                                            tag="cs_wass_total_series")
+                        dpg.add_line_series([], [], label="Shortfall",
+                                            tag="cs_wass_short_series")
+                        dpg.add_line_series([], [], label="Cap (k - 1)",
+                                            tag="cs_wass_cap_series", segments=True)
+            self._style_county_lines("cs_wass_short_series", "cs_wass_cap_series",
+                                     "cs_wass_total_series")
             self.theme.track(dpg.add_text("Turn on this score to chart it.",
                                           tag="cs_inactive_lbl", show=False), "muted")
 
@@ -249,6 +264,33 @@ class PanelsMixin:
                 "muted",
             )
         dpg.set_axis_limits("pp_y", 0.0, 100.0)
+
+    def _build_tp_panel(self):
+        with dpg.window(
+            label="Total Perimeter", tag="panel_tp",
+            show=False, width=252, height=336,
+            pos=[_LEFT_W + 80, 80],
+            on_close=lambda: dpg.set_value(self._panel_tp_item, False),
+        ):
+            with dpg.group(tag="tp_plot_grp"):
+                with dpg.plot(height=-1, width=-1, no_menus=True):
+                    dpg.add_plot_legend()
+                    dpg.add_plot_axis(dpg.mvXAxis, label="Iteration", tag="tp_x")
+                    with dpg.plot_axis(dpg.mvYAxis, label="Total perimeter (km)",
+                                       tag="tp_y"):
+                        dpg.add_line_series([], [], label="Perimeter", tag="tp_series")
+            self._tooltip(
+                "tp_plot_grp",
+                "A measurement, not a rating: the sum of district perimeters "
+                "in km. Lower means shorter district lines.",
+            )
+            self.theme.track(
+                dpg.add_text(
+                    "Turn on this score to chart it.",
+                    tag="tp_inactive_lbl", show=False,
+                ),
+                "muted",
+            )
 
     def _build_reock_panel(self):
         with dpg.window(
@@ -732,6 +774,7 @@ class PanelsMixin:
         ("Population",  95,  "pop"),
         ("Pop Dev",     80,  "pdev"),
         ("Polsby-Popper", 110, "pp"),
+        ("Perim km",    85,  "perim"),
         ("Dem %",       70,  "demp"),
         ("Rep %",       70,  "repp"),
         ("Margin",      75,  "margin"),

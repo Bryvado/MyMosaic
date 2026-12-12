@@ -60,6 +60,10 @@ _FEEDS = (
     ("_buf_seats", "dem_seats_history", None),
     ("_buf_pp", "pp_history", _x100),
     ("_buf_reock", "reock_history", _x100),
+    ("_buf_tp", "total_perimeter_history", None),
+    ("_buf_cs_total", "county_total_splits_history", None),
+    ("_buf_cs_cap", "county_split_cap_history", None),
+    ("_buf_cs_short", "county_whole_shortfall_history", None),
     ("_buf_hc", "holistic_compactness_history", _rating),
     ("_buf_hsplit", "holistic_splitting_history", None),
     ("_buf_hprop", "holistic_proportionality_history", _rating),
@@ -97,7 +101,10 @@ _FEEDS = (
 _PANEL_SERIES = {
     "panel_county_splits": ("county_splits_score_history",
                             "county_excess_splits_history",
-                            "county_unified_districts_history"),
+                            "county_unified_districts_history",
+                            "county_total_splits_history",
+                            "county_split_cap_history",
+                            "county_whole_shortfall_history"),
     "panel_mm": ("mm_history",),
     "panel_eg": ("eg_history",),
     "panel_pb": ("partisan_bias_history",),
@@ -107,6 +114,7 @@ _PANEL_SERIES = {
     "panel_hinge": ("hinge_history",),
     "panel_pp": ("pp_history",),
     "panel_reock": ("reock_history",),
+    "panel_tp": ("total_perimeter_history",),
     "panel_representation": (
         "representation_black_history", "representation_latino_history",
         "representation_asian_history", "representation_black_seats_history",
@@ -254,6 +262,9 @@ class UpdatesMixin:
                                   0.0, 1.0)
         else:
             pp_per_dist = None
+            dist_perim = None
+        # Perimeter in km; in degrees (marked) when the CRS is geographic.
+        _km = getattr(getattr(self.runner, "perimeter_data", None), "units_to_km", None)
 
         # Vote shares
         dem_pct = rep_pct = None
@@ -328,6 +339,12 @@ class UpdatesMixin:
             dpg.set_value(
                 f"di_r{r}_pp",
                 f"{pp_per_dist[d] * 100:.1f}" if pp_per_dist is not None else "—",
+            )
+            dpg.set_value(
+                f"di_r{r}_perim",
+                "—" if dist_perim is None
+                else f"{dist_perim[d] * _km:,.1f}" if _km
+                else f"{dist_perim[d]:.3f}°",
             )
             if dem_pct is not None and not np.isnan(dem_pct[d]):
                 dp = float(dem_pct[d])
@@ -833,11 +850,22 @@ class UpdatesMixin:
         cs_on = dpg.get_value(self._cs_enabled)
         with self._guard("panel_county_splits"):
             if self._panel_live("panel_county_splits"):
-                dpg.configure_item("cs_charts_grp",   show=cs_on)
+                wass = bool(dpg.get_value(self._cs_wasserman))
+                dpg.configure_item("cs_charts_grp", show=cs_on and not wass)
+                dpg.configure_item("cs_wass_grp", show=cs_on and wass)
                 self._set_chart_inactive("cs_inactive_lbl", not cs_on)
-                if cs_on:
+                if cs_on and not wass:
                     _render_county_counts("cs_excess_series", "cs_clean_series", "cs_clean_max",
                                           "cs_excess_x", "cs_excess_y")
+                elif cs_on:
+                    for buf, series in ((self._buf_cs_total, "cs_wass_total_series"),
+                                        (self._buf_cs_short, "cs_wass_short_series"),
+                                        (self._buf_cs_cap, "cs_wass_cap_series")):
+                        _render(buf, series, "cs_wass_x", "cs_wass_y", fit_y=False)
+                    hi = max((max(b.plot_data(limit)[1], default=0.0)
+                              for b in (self._buf_cs_total, self._buf_cs_short,
+                                        self._buf_cs_cap)), default=0.0)
+                    dpg.set_axis_limits("cs_wass_y", 0.0, hi + max(1.0, hi * 0.05))
 
         pp_on    = dpg.get_value(self._pp_enabled)
 
@@ -899,6 +927,13 @@ class UpdatesMixin:
                 self._set_chart_inactive("pp_inactive_lbl", not pp_on)
                 if pp_on:
                     _render(self._buf_pp, "pp_series", "pp_x", "pp_y")
+        with self._guard("panel_tp"):
+            if self._panel_live("panel_tp"):
+                tp_on = dpg.get_value(self._tp_enabled)
+                dpg.configure_item("tp_plot_grp", show=tp_on)
+                self._set_chart_inactive("tp_inactive_lbl", not tp_on)
+                if tp_on:
+                    _render(self._buf_tp, "tp_series", "tp_x", "tp_y")
         with self._guard("panel_reock"):
             if self._panel_live("panel_reock"):
                 reock_on = dpg.get_value(self._reock_enabled)
@@ -1376,7 +1411,8 @@ class UpdatesMixin:
             self._buf_cs_score, self._buf_cs_excess, self._buf_cs_clean,
             self._buf_mm, self._buf_eg, self._buf_seats,
             self._buf_pb, self._buf_pg,
-            self._buf_pp, self._buf_reock, self._buf_hc,
+            self._buf_pp, self._buf_reock, self._buf_hc, self._buf_tp,
+            self._buf_cs_total, self._buf_cs_cap, self._buf_cs_short,
             self._buf_hsplit, self._buf_hprop, self._buf_hcmp,
             self._buf_popdev,
             self._buf_popdev_max, self._buf_popdev_mean, self._buf_cuts,
@@ -1396,7 +1432,8 @@ class UpdatesMixin:
             "cs_excess_series", "cs_clean_series",
             "mm_series", "eg_series", "seats_series",
             "pb_series", "pg_series",
-            "pp_series", "reock_series",
+            "pp_series", "reock_series", "tp_series",
+            "cs_wass_total_series", "cs_wass_short_series", "cs_wass_cap_series",
             "hc_series", "hsplit_series", "hprop_series", "hprop_inversion_series",
             "hsplit_excess_series", "hsplit_scd_series",
             "hsplit_target_series",
@@ -1429,6 +1466,7 @@ class UpdatesMixin:
             "seats_x", "seats_y",
             "pp_x", "pp_y", "popdev_x", "popdev_y", "cuts_x", "cuts_y",
             "reock_x", "reock_y", "hc_x", "hc_y", "hsplit_x", "hsplit_y",
+            "tp_x", "tp_y", "cs_wass_x", "cs_wass_y",
             "hprop_x", "hprop_y", "hcmp_x", "hcmp_y",
             "representation_x", "representation_y",
             "minority_cohesion_x", "minority_cohesion_y",
@@ -1488,6 +1526,9 @@ class UpdatesMixin:
         # The row already carries the "Loaded" label, so the value is the name.
         dpg.set_value(self._shp_info, stem)
         self.theme.retoken(self._shp_info, "body")
+        crs_note = getattr(self.runner, "crs_warning", "")
+        dpg.set_value(self._crs_warning_lbl, crs_note)
+        dpg.configure_item(self._crs_warning_lbl, show=bool(crs_note))
 
         # Read actual loaded state from runner — avoids races on _loaded_config.
         # A score row draws its own name colour and phrase from these checkboxes
@@ -1509,6 +1550,7 @@ class UpdatesMixin:
 
         usable = {
             "_alignment_enabled": self.runner.alignment_data is not None,
+            "_tp_enabled": getattr(self.runner, "perimeter_data", None) is not None,
             "_cs_enabled": has_place,
             "_hsplit_enabled": has_place,
             "_county_bias_enabled": has_place,

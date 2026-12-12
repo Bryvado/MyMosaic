@@ -116,7 +116,7 @@ def summary_columns(have: dict[str, bool], tuned: tuple = ()) -> list[str]:
     cols = ["run_id", "seed", "iterations", "seconds", "score",
             "cut_edges", "pop_dev_max_pct", "pop_dev_mean_pct"]
     if have["compactness"]:
-        cols += ["compactness", "polsby_popper", "reock"]
+        cols += ["compactness", "polsby_popper", "reock", "total_perimeter_km"]
     if have["county"]:
         cols += ["county_congruence_penalty", "county_excess_splits",
                  "county_unified_districts"]
@@ -146,6 +146,8 @@ def summary_values(ps: PlanScore) -> dict[str, float]:
         "compactness": 100.0 - ps.holistic_compactness,
         "polsby_popper": 1.0 - ps.polsby_popper / 100.0,
         "reock": 1.0 - ps.reock / 100.0,
+        # km on a projected CRS; native units (degrees) on a geographic one
+        "total_perimeter_km": ps.total_perimeter,
         "county_congruence_penalty": ps.holistic_splitting,
         "county_excess_splits": ps.county_excess_splits,
         "county_unified_districts": ps.county_unified_districts,

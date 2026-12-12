@@ -38,6 +38,7 @@ class TogglesMixin:
     _on_cs_toggle = _score_changed
     _on_pp_toggle = _score_changed
     _on_reock_toggle = _score_changed
+    _on_tp_toggle = _score_changed
     _on_representation_toggle = _score_changed
     _on_minority_cohesion_toggle = _score_changed
     _on_community_congruence_toggle = _score_changed
@@ -153,6 +154,9 @@ class TogglesMixin:
 
     def _on_panel_reock_toggle(self):
         dpg.configure_item("panel_reock", show=dpg.get_value(self._panel_reock_item))
+
+    def _on_panel_tp_toggle(self):
+        dpg.configure_item("panel_tp", show=dpg.get_value(self._panel_tp_item))
 
     def _on_panel_representation_toggle(self):
         dpg.configure_item("panel_representation",
