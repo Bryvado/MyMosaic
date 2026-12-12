@@ -47,7 +47,9 @@ _FOCUS = ("none", "rep", "dem")
 SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
     "cut_edges": {"enabled": (False, None), "weight": (1, None)},
     "county_splits": {"enabled": (False, None), "weight_excess": (1, None),
-                      "weight_unified": (1, None)},
+                      "weight_unified": (1, None),
+                      # Wasserman county rule: replaces both components.
+                      "wasserman": (False, None)},
     "holistic_splitting": {"enabled": (False, None), "weight": (25, None),
                            "unclipped": (True, None)},
     "county_bias": {"enabled": (False, None), "multiplier": (5, None)},
@@ -55,6 +57,8 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
                              "unclipped": (True, None)},
     "polsby_popper": {"enabled": (False, None), "weight": (25, None)},
     "reock": {"enabled": (False, None), "weight": (25, None)},
+    # Weight 1 starts near 100: the penalty is relative to the starting plan.
+    "total_perimeter": {"enabled": (False, None), "weight": (1, None)},
     "pop_deviation": {"enabled": (False, None), "weight": (1.0, None),
                       "safe_harbor": (0.0, None)},
     "alignment": {"enabled": (False, None), "weight": (25, None),
@@ -295,10 +299,12 @@ def to_score_config(preset: dict[str, dict[str, Any]], **overrides: Any) -> Scor
         weight_cut_edges=w("cut_edges"),
         weight_county_excess=w("county_splits", "weight_excess"),
         weight_county_unified=w("county_splits", "weight_unified"),
+        county_wasserman=p["county_splits"]["wasserman"],
         weight_holistic_splitting=w("holistic_splitting"),
         holistic_splitting_unclipped=p["holistic_splitting"]["unclipped"],
         weight_polsby_popper=w("polsby_popper"),
         weight_reock=w("reock"),
+        weight_total_perimeter=w("total_perimeter"),
         weight_holistic_compactness=w("holistic_compactness"),
         compactness_unclipped=p["holistic_compactness"]["unclipped"],
         weight_pop_deviation=w("pop_deviation"),

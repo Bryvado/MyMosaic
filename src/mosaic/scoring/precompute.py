@@ -51,6 +51,7 @@ class CountyData:
     max_clean: int            # sum of floor(county_pop / min_district_pop)
     pops_f: np.ndarray        # (n,) float64 — populations cast to float64 once
     n_counties: int
+    required: Optional[np.ndarray] = None  # (n_counties,) int64 floor(county_pop / ideal_pop)
 
 
 @njit(cache=True)
@@ -208,6 +209,7 @@ def precompute_county_data(
             max_clean=max_clean,
             pops_f=pops_f,
             n_counties=n_counties,
+            required=np.floor(county_pops / safe_ideal).astype(np.int64),
         )
     except Exception as exc:
         log.warning(f"County data precomputation failed: {exc}.")

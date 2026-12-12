@@ -64,6 +64,7 @@ _PHASE_METRICS: list[tuple[str, str, str]] = [
     ("Compactness",          "holistic_compactness_history",      "rating"),
     ("Polsby-Popper",        "pp_history",                        "x100"),
     ("Reock",                "reock_history",                     "x100"),
+    ("Total Perimeter",      "total_perimeter_history",           "raw"),
     ("County Congruence",    "holistic_splitting_history",        "raw"),
     ("County Excess Splits", "county_excess_splits_history",      "raw"),
     ("Pop Dev max %",        "pop_dev_max_history",               "raw"),
@@ -101,6 +102,7 @@ _PHASE_AXIS_UNIT = {
     "Compactness":        "(100 = best)",
     "Polsby-Popper":      "(100 = circle)",
     "Reock":              "(100 = circle)",
+    "Total Perimeter":    "(km, measurement)",
     "County Congruence": "(penalty, 0 = best)",
     "Proportionality":    "(100 = best)",
     "Competitiveness":    "(100 = best)",
@@ -297,6 +299,7 @@ _CONTRIB_BAR_METRICS = [
     ("Plan Continuity",               (150, 120, 210, 220)),
     ("Polsby-Popper",           (90,  160, 220, 220)),
     ("Reock",                   (60,  190, 200, 220)),
+    ("Total Perimeter",         (110, 140, 200, 220)),
     ("Mean-Median",             (240, 140, 60,  220)),
     ("Efficiency Gap",          (225, 75,  75,  220)),
     ("Partisan Bias",           (235, 110, 110, 220)),
@@ -327,6 +330,7 @@ _CONTRIB_METRIC_SECTION = {
     "Plan Continuity":         "alignment",
     "Polsby-Popper":           "polsby_popper",
     "Reock":                   "reock",
+    "Total Perimeter":         "total_perimeter",
     "Mean-Median":             "mean_median",
     "Efficiency Gap":          "efficiency_gap",
     "Partisan Bias":           "partisan_bias",
@@ -382,6 +386,8 @@ _SCORE_ROWS = (
      "Shape: area against perimeter", 0, ("_w_polsby_popper",), None),
     ("reock", "Reock",
      "Shape: area against bounding circle", 0, ("_w_reock",), None),
+    ("total_perimeter", "Total Perimeter",
+     "Shape: sum of all district perimeters", 0, ("_w_total_perimeter",), None),
     ("cut_edges", "Cut Edges",
      "Fewer neighboring precincts split apart", 0, ("_w_cut_edges",), None),
     ("holistic_splitting", "County Congruence",
@@ -429,6 +435,13 @@ _SCORE_ROWS = (
      ("_w_community_congruence",), None),
 )
 
+# One-line descriptions shown at the top of a score's expanded row, for scores
+# whose closed-row phrase (capped near 45 characters) cannot say it all.
+_SCORE_DESCRIPTIONS = {
+    "total_perimeter": ("Sum of all district perimeters; only interior "
+                        "district lines vary, weighted by boundary length."),
+}
+
 # What a score's phrase says instead when this map cannot support it. Keyed by
 # the _PRESET_NEEDS vocabulary, plus the "data is here but there is nothing to
 # measure" case that _preset_chk_usable reports.
@@ -446,6 +459,7 @@ _SCORE_PANELS = {
     "holistic_compactness": ("panel_hc", "_panel_hc_item"),
     "polsby_popper": ("panel_pp", "_panel_pp_item"),
     "reock": ("panel_reock", "_panel_reock_item"),
+    "total_perimeter": ("panel_tp", "_panel_tp_item"),
     "cut_edges": ("panel_cut_edges", "_panel_cuts_item"),
     "holistic_splitting": ("panel_hsplit", "_panel_hsplit_item"),
     "county_splits": ("panel_county_splits", "_panel_cs_item"),
@@ -528,6 +542,14 @@ _HINTS: dict[str, str] = {
     "county_splits": (
         "Two county goals: fewer excess splits and more districts contained in "
         "one county. Each has its own weight."
+    ),
+    "wasserman": (
+        "Splits are counted over every county and capped at districts - 1; whole "
+        "districts are required per county as floor(county pop / ideal pop)."
+    ),
+    "total_perimeter": (
+        "Sum of all district perimeters; only interior district lines vary, "
+        "weighted by boundary length. 100 = the starting plan."
     ),
     "pop_deviation": (
         "Prefers populations closer to ideal inside the hard Population "

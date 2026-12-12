@@ -90,13 +90,16 @@ def save_metrics(
     opportunity_solid: float = 0.55,
     opportunity_targets: dict | None = None,
     trend=None,
+    perimeter_units_to_km: float | None = None,
 ) -> None:
     """Save per-district metrics to CSV.
 
     Columns:
       Always:           district, precincts, population, pop_dev_pct,
                         pop_dev_pct_abs, pop_dev_people
-      With pp_data:     cut_edges, polsby_popper, area, perimeter
+      With pp_data:     cut_edges, polsby_popper, area, perimeter, and
+                        perimeter_km when the CRS is projected
+                        (perimeter_units_to_km given)
       With county_ids:  counties_touched, counties_whole
       With elections:   dem_votes, rep_votes, total_votes, dem_pct, rep_pct,
                         dem_margin, win_prob
@@ -310,6 +313,9 @@ def save_metrics(
     if pp_data is not None:
         rows["area"] = [round(float(v), 4) for v in area_d]
         rows["perimeter"] = [round(float(v), 4) for v in perim_d]
+        if perimeter_units_to_km:
+            rows["perimeter_km"] = [round(float(v) * perimeter_units_to_km, 4)
+                                    for v in perim_d]
     rows.update(demographic_rows)
 
     for column, values in rows.items():

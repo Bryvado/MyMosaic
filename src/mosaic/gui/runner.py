@@ -80,6 +80,12 @@ from mosaic.scoring.terms import (
     term_weights,
     with_weights,
 )
+from mosaic.scoring.total_perimeter import (
+    PerimeterCache,
+    build_perimeter_data,
+    crs_units_to_km,
+    cut_length,
+)
 
 logging.getLogger("mosaic").addHandler(logging.NullHandler())
 log = logging.getLogger("mosaic")
@@ -161,6 +167,51 @@ def _build_score_breakdown(ps, cfg) -> dict:
             if t.contribution > 0}
 
 
+# Shown when the loaded map's coordinates are in degrees.
+CRS_PERIMETER_WARNING = ("Geographic CRS (degrees): perimeter scores need a "
+                         "projected CRS")
+
+
+class ProposalCaches:
+    """The per-proposal score caches of one run, proposed and accepted together.
+
+    Compactness (Polsby-Popper + Reock) and Total Perimeter each track the
+    accepted plan and rebuild only what a proposal changed. ``propose`` puts
+    their values into the score_plan kwargs; ``accept`` commits the last
+    proposal. A rejected proposal is simply never accepted.
+    """
+
+    def __init__(self, compactness=None, perimeter=None):
+        self.compactness = compactness
+        self.perimeter = perimeter
+        self._pending = (None, None)
+
+    def seed(self, skw: dict) -> None:
+        if self.compactness is not None:
+            cur = self.compactness.current
+            skw["_compactness_scores"] = (cur.pp_score, cur.reock_score)
+        if self.perimeter is not None:
+            skw["_perimeter_cut"] = self.perimeter.current.cut_length
+
+    def propose(self, assignment, skw: dict) -> None:
+        c = p = None
+        if self.compactness is not None:
+            c = self.compactness.propose(assignment)
+            skw["_compactness_scores"] = (c.pp_score, c.reock_score)
+        if self.perimeter is not None:
+            p = self.perimeter.propose(assignment)
+            skw["_perimeter_cut"] = p.cut_length
+        self._pending = (c, p)
+
+    def accept(self) -> None:
+        c, p = self._pending
+        if c is not None:
+            self.compactness.accept(c)
+        if p is not None:
+            self.perimeter.accept(p)
+        self._pending = (None, None)
+
+
 class AlgorithmRunner:
     """Runs ReCom + annealing on a background thread; writes progress to SharedState."""
 
@@ -176,6 +227,11 @@ class AlgorithmRunner:
         self.county_names: Optional[list] = None    # by county index
         self.pp_data: Optional[PPData] = None
         self.reock_data: Optional[ReockData] = None
+        self.perimeter_data = None          # Total Perimeter edge lengths
+        self.crs_warning: str = ""          # load-time note about the CRS
+        # Total Perimeter's reference: the starting plan's cut length, fixed
+        # at run start and reused when the run is reweighted.
+        self._perimeter_ref: Optional[float] = None
         self.opportunity_coords = None
         self.alignment_data: Optional[AlignmentData] = None
         self.election_arrays: list[tuple[np.ndarray, np.ndarray]] = []
@@ -452,15 +508,31 @@ class AlgorithmRunner:
                     save_cached_pp_data(self.pp_data, pp_cache_path, inspection.path)
                     log.info(f"Saved PP geometry cache to {pp_cache_path}")
 
+            # Total Perimeter reuses the PP edge lengths in the run's edge order.
+            self.perimeter_data = None
+            self.crs_warning = ""
+            if self.pp_data is not None:
+                self.perimeter_data = build_perimeter_data(
+                    self.pp_data, self.graph_ctx.edge_u, self.graph_ctx.edge_v,
+                    self.graph_ctx.real_edge_mask,
+                    units_to_km=crs_units_to_km(gdf.crs))
+            if gdf.crs is not None and gdf.crs.is_geographic:
+                # Not reprojected: the scores read the map as it was given.
+                self.crs_warning = CRS_PERIMETER_WARNING
+                log.warning(f"{self.crs_warning}. Perimeters are in degrees.")
+
             # Reock directional-extrema precompute (not cached — fast enough to recompute)
             self.reock_data = precompute_reock_data(gdf)
             self.opportunity_coords = precompute_opportunity_coords(gdf)
 
             n_edges = self.graph.number_of_edges()
             log.info(f"Load complete: {n} precincts, {n_edges} edges")
+            _ready = f"Ready ({n_edges:,} edges)"
+            if self.crs_warning:
+                _ready += f" - {self.crs_warning}"
             self.state.update(
                 status=AlgorithmStatus.IDLE,
-                status_message=f"Ready ({n_edges:,} edges)",
+                status_message=_ready,
                 gdf_ready=True,
             )
             return True
@@ -551,6 +623,7 @@ class AlgorithmRunner:
             tolerance=tolerance,
             pp_data=self.pp_data,
             reock_data=self.reock_data,
+            perimeter_data=self.perimeter_data,
             alignment_data=self.alignment_data,
             alignment_ceiling=alignment_ceiling_for_config(
                 self.alignment_data, _cfg,
@@ -568,10 +641,10 @@ class AlgorithmRunner:
             opportunity_coords=self.opportunity_coords,
         )
 
-    def _prepare_scoring(self, score_config, assignment):
+    def _prepare_scoring(self, score_config, assignment, perimeter_ref=None):
         """Everything that depends on ``score_config`` and feeds ``score_plan``.
 
-        Returns ``(score_plan kwargs, compactness cache or None)``. One place
+        Returns ``(score_plan kwargs, ProposalCaches or None)``. One place
         builds all of it, because it is built twice: at run start, and again
         whenever the running chain is handed new weights. A reweight that
         rebuilt only some of this would score the new objective with the old
@@ -585,6 +658,11 @@ class AlgorithmRunner:
         ``assignment`` is the plan the compactness cache starts from: the cache
         tracks changes against an accepted plan, so re-scoring a different plan
         needs its own.
+
+        ``perimeter_ref`` is Total Perimeter's starting-plan reference. None
+        anchors it to ``assignment`` (a run starting, whether from scratch,
+        Fine Tune or Start from Plan) and remembers it; a reweight or a
+        re-score passes the remembered one so the units do not move mid-run.
         """
         num_districts, tolerance, ratchet_mode = self.state.get(
             "num_districts", "pop_tolerance", "tolerance_ratchet_mode")
@@ -644,16 +722,30 @@ class AlgorithmRunner:
         # Both compactness components share one ordered affected-region scan.
         # A proposal owns its new buffers; rejection leaves the accepted cache
         # unchanged.
-        cache = None
+        compactness = None
         if (self.pp_data is not None and self.reock_data is not None
                 and (score_config.weight_polsby_popper
                      or score_config.weight_holistic_compactness)
                 and (score_config.weight_reock
                      or score_config.weight_holistic_compactness)):
-            cache = CompactnessCache(assignment, num_districts,
-                                     self.pp_data, self.reock_data)
-            skw["_compactness_scores"] = (cache.current.pp_score,
-                                          cache.current.reock_score)
+            compactness = CompactnessCache(assignment, num_districts,
+                                           self.pp_data, self.reock_data)
+
+        # Total Perimeter: the reference is the starting plan's interior line
+        # length; proposals adjust the accepted cut length by changed edges.
+        perimeter = None
+        if self.perimeter_data is not None:
+            if perimeter_ref is None:
+                perimeter_ref = cut_length(assignment, self.perimeter_data)
+                self._perimeter_ref = perimeter_ref
+            skw["perimeter_ref"] = perimeter_ref
+            if score_config.weight_total_perimeter:
+                perimeter = PerimeterCache(assignment, self.perimeter_data)
+
+        if compactness is None and perimeter is None:
+            return skw, None
+        cache = ProposalCaches(compactness, perimeter)
+        cache.seed(skw)
         return skw, cache
 
     def _open_epoch_csv(self, terms, stamp: str | None = None) -> "CL.EpochCsv":
@@ -1293,7 +1385,7 @@ class AlgorithmRunner:
 
                 # 1. Everything the weights decide, for the plan on screen.
                 _skw, compactness_cache = self._prepare_scoring(
-                    new_config, assignment)
+                    new_config, assignment, perimeter_ref=self._perimeter_ref)
                 # 2. The current plan, in the new units. A manual edit
                 #    replaces the user's weights, so re-anchoring starts over
                 #    from them and from this plan: it is the newest moment at
@@ -1358,7 +1450,8 @@ class AlgorithmRunner:
                 if best_assignment is not None:
                     best_cut_indices = ctx.compute_cut_edges(best_assignment)
                     best_skw, _best_cache = self._prepare_scoring(
-                        new_config, best_assignment)
+                        new_config, best_assignment,
+                        perimeter_ref=self._perimeter_ref)
                     best_ps = score_plan(best_cut_indices, new_config,
                                          assignment=best_assignment, **best_skw)
                     best_total = best_ps.total
@@ -1687,9 +1780,7 @@ class AlgorithmRunner:
 
                 # ── Score proposal ───────────────────────────────────────────
                 if compactness_cache is not None:
-                    compactness_proposal = compactness_cache.propose(new_assignment)
-                    _skw["_compactness_scores"] = (
-                        compactness_proposal.pp_score, compactness_proposal.reock_score)
+                    compactness_cache.propose(new_assignment, _skw)
                     perf.lap(PF.CACHE_PROPOSE)
                 proposed_ps = score_plan(new_cut_indices, steer_config,
                                          assignment=new_assignment, **_skw)
@@ -1727,7 +1818,7 @@ class AlgorithmRunner:
 
                 if accepted:
                     if compactness_cache is not None:
-                        compactness_cache.accept(compactness_proposal)
+                        compactness_cache.accept()
                     assignment = new_assignment
                     cut_edge_indices = new_cut_indices
                     proposal_cut_indices = (cut_edge_indices if movable_edges is None

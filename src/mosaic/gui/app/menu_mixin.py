@@ -279,6 +279,7 @@ class MenuMixin:
         self._set_preset_info([])
         dpg.set_value(self._shp_info, "Load a shapefile to begin.")
         self.theme.retoken(self._shp_info, "muted")
+        dpg.configure_item(self._crs_warning_lbl, show=False)
         if self.map_view is not None:
             self.map_view.wipe()
             self._update_map_preview()
@@ -292,6 +293,7 @@ class MenuMixin:
         ("holistic_compactness", "_hc_enabled", "_on_hc_toggle", "Compactness"),
         ("polsby_popper", "_pp_enabled", "_on_pp_toggle", "Polsby-Popper"),
         ("reock", "_reock_enabled", "_on_reock_toggle", "Reock"),
+        ("total_perimeter", "_tp_enabled", "_on_tp_toggle", "Total Perimeter"),
         ("holistic_splitting", "_hsplit_enabled", "_on_hsplit_toggle",
          "County Congruence"),
         # After County Congruence, whose toggle turns the bias on.
@@ -327,6 +329,7 @@ class MenuMixin:
         ("cut_edges", "weight", "_w_cut_edges"),
         ("county_splits", "weight_excess", "_w_county_excess"),
         ("county_splits", "weight_unified", "_w_county_unified"),
+        ("county_splits", "wasserman", "_cs_wasserman"),
         ("holistic_splitting", "weight", "_w_holistic_splitting"),
         ("holistic_splitting", "unclipped", "_hsplit_unclipped"),
         ("county_bias", "multiplier", "_county_bias"),
@@ -334,6 +337,7 @@ class MenuMixin:
         ("holistic_compactness", "unclipped", "_hcompact_unclipped"),
         ("polsby_popper", "weight", "_w_polsby_popper"),
         ("reock", "weight", "_w_reock"),
+        ("total_perimeter", "weight", "_w_total_perimeter"),
         ("pop_deviation", "weight", "_w_pop_deviation"),
         ("alignment", "weight", "_w_alignment"),
         ("alignment", "win_threshold", "_alignment_win_threshold"),

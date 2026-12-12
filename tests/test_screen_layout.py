@@ -29,9 +29,9 @@ HINGE = ""          # the one row with no preset section
 
 # ── Shape ────────────────────────────────────────────────────────────────────
 
-def test_the_list_holds_twenty_scores():
-    assert len(_SCORE_ROWS) == 20
-    assert len({r[0] for r in _SCORE_ROWS}) == 20
+def test_the_list_holds_twenty_one_scores():
+    assert len(_SCORE_ROWS) == 21
+    assert len({r[0] for r in _SCORE_ROWS}) == 21
 
 
 def test_every_score_names_a_real_preset_section():
@@ -68,7 +68,7 @@ def test_the_groups_are_the_three_the_design_shows():
                              "Demographics")
     sizes = [sum(1 for r in _SCORE_ROWS if r[3] == i)
              for i in range(len(_SCORE_GROUPS))]
-    assert sizes == [8, 9, 3]
+    assert sizes == [9, 9, 3]
 
 
 def test_rows_are_in_group_order():

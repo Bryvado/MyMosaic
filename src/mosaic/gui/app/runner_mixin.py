@@ -291,6 +291,8 @@ class RunnerMixin:
                   if dpg.get_value(self._pp_enabled) else 0.0)
         w_reock = (dpg.get_value(self._w_reock)
                    if dpg.get_value(self._reock_enabled) else 0.0)
+        w_tp = (dpg.get_value(self._w_total_perimeter)
+                if dpg.get_value(self._tp_enabled) else 0.0)
         w_hc   = (dpg.get_value(self._w_holistic_compactness)
                   if dpg.get_value(self._hc_enabled) else 0.0)
         w_hsplit = (dpg.get_value(self._w_holistic_splitting)
@@ -325,10 +327,12 @@ class RunnerMixin:
             weight_cut_edges=w_cut,
             weight_county_excess=w_cs_excess,
             weight_county_unified=w_cs_unified,
+            county_wasserman=bool(dpg.get_value(self._cs_wasserman)),
             weight_holistic_splitting=w_hsplit,
             holistic_splitting_unclipped=dpg.get_value(self._hsplit_unclipped),
             weight_polsby_popper=w_pp,
             weight_reock=w_reock,
+            weight_total_perimeter=w_tp,
             weight_holistic_compactness=w_hc,
             compactness_unclipped=dpg.get_value(self._hcompact_unclipped),
             weight_pop_deviation=w_pd,

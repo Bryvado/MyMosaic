@@ -22,7 +22,7 @@ from mosaic.scoring.community_congruence import score_community_congruence
 
 # Module-scope scorer imports: nothing imports score.py back, so lazy
 # per-call imports would just be hot-loop overhead.
-from mosaic.scoring.county_splits import score_county_splits
+from mosaic.scoring.county_splits import score_county_splits, wasserman_counts
 from mosaic.scoring.holistic_compactness import holistic_compactness_from_scores
 from mosaic.scoring.holistic_competitiveness import holistic_competitiveness_from_shares
 from mosaic.scoring.holistic_proportionality import holistic_proportionality_from_shares
@@ -49,6 +49,12 @@ from mosaic.scoring.population import score_pop_deviation
 from mosaic.scoring.precompute import PPData, build_county_district_matrix
 from mosaic.scoring.reock import ReockData, score_reock
 from mosaic.scoring.representation import representation_from_opportunity
+from mosaic.scoring.total_perimeter import (
+    PerimeterData,
+    cut_length_from_indices,
+    perimeter_penalty,
+    total_perimeter,
+)
 from mosaic.scoring.trend import TrendData, project
 
 
@@ -58,11 +64,13 @@ class ScoreConfig:
     weight_cut_edges: float = 1.0
     weight_county_excess: float = 0.0   # over-allowance splits (county-side view)
     weight_county_unified: float = 0.0  # missed single-county districts
+    county_wasserman: bool = False      # Classic Splitting: Wasserman county rule
     weight_holistic_splitting: float = 0.0
     holistic_splitting_unclipped: bool = True   # uncapped penalty (annealing gradient)
     weight_polsby_popper: float = 0.0
     weight_reock: float = 0.0
     weight_holistic_compactness: float = 0.0
+    weight_total_perimeter: float = 0.0  # sum of district perimeters vs starting plan
     compactness_unclipped: bool = True   # clipped then flat-landing ease-out (gradient)
     weight_pop_deviation: float = 0.0
     pop_deviation_safe_harbor: float = 0.0   # fractional; 0 = no safe harbor
@@ -140,6 +148,14 @@ class PlanScore:
     alignment_min_ret: float = 0.0     # worst-district cohesion as % (display only)
     county_excess_splits: int = 0
     county_unified_districts: int = 0
+    # Wasserman county rule (display): total splits, the k - 1 cap, shortfall
+    county_total_splits: int = 0
+    county_split_cap: int = 0
+    county_whole_shortfall: int = 0
+    # Total Perimeter: measurement in km (native units on a geographic CRS)
+    # and the penalty 100 * interior length / starting plan's
+    total_perimeter: float = 0.0
+    total_perimeter_penalty: float = 0.0
     # Partisan raw metric values (before target penalty; for display)
     mean_median: float = 0.0           # actual MM = mean(shares) - median(shares)
     efficiency_gap: float = 0.0        # actual EG (at swung shares when robust)
@@ -196,6 +212,9 @@ def score_plan(
     community_congruence_data=None,
     opportunity_coords: Optional[np.ndarray] = None,
     trend: Optional[TrendData] = None,
+    perimeter_data: Optional[PerimeterData] = None,
+    perimeter_ref: Optional[float] = None,
+    _perimeter_cut: Optional[float] = None,
     _compactness_scores: tuple[float, float] | None = None,
     _opportunity_prep=None,
 ) -> PlanScore:
@@ -214,6 +233,10 @@ def score_plan(
     election, whose district totals remain the turnout weights, and the older
     election is tallied alongside it. Without it the partisan path is the
     single-election one, untouched.
+
+    perimeter_data enables Total Perimeter; perimeter_ref is the starting
+    plan's cut length (penalty 100 there). _perimeter_cut, when given, is the
+    cut length an incremental PerimeterCache already holds.
     """
     if real_edge_mask is not None and len(cut_edge_indices):
         cut_edges = int(real_edge_mask[cut_edge_indices].sum())
@@ -224,6 +247,8 @@ def score_plan(
     align_raw = 0.0
     align_mean_ret = align_min_ret = 0.0
     cs_excess = cs_unified = 0
+    cs_total_splits = cs_cap = cs_shortfall = 0
+    tp_km = tp_pen = 0.0
     mm_raw = eg_raw = seats_raw = 0.0
     seats_penalty = 0.0
     hprop_pen = hcmp_pen = hprop_inv = 0.0
@@ -253,12 +278,22 @@ def score_plan(
             and assignment is not None \
             and county_ids is not None and populations is not None \
             and n_districts is not None:
-        cs_excess_score, cs_unified_score, cs_excess, cs_unified = score_county_splits(
-            assignment, county_ids, populations,
-            ideal_pop if ideal_pop is not None else float(populations.sum()) / n_districts,
-            tolerance if tolerance is not None else 0.05, n_districts,
-            county_data=county_data, co_di_pop=_co_di_pop,
-        )
+        _ideal = (ideal_pop if ideal_pop is not None
+                  else float(populations.sum()) / n_districts)
+        if config.county_wasserman:
+            cs_total_splits, cs_cap, cs_excess, cs_shortfall, cs_unified = wasserman_counts(
+                assignment, county_ids, populations, _ideal, n_districts,
+                co_di_pop=_co_di_pop,
+                required=county_data.required if county_data is not None else None,
+            )
+            cs_excess_score = 10.0 * cs_excess
+            cs_unified_score = 10.0 * cs_shortfall
+        else:
+            cs_excess_score, cs_unified_score, cs_excess, cs_unified = score_county_splits(
+                assignment, county_ids, populations, _ideal,
+                tolerance if tolerance is not None else 0.05, n_districts,
+                county_data=county_data, co_di_pop=_co_di_pop,
+            )
         total += config.weight_county_excess * cs_excess_score
         total += config.weight_county_unified * cs_unified_score
 
@@ -298,6 +333,13 @@ def score_plan(
         hc_raw = holistic_compactness_from_scores(
             pp_raw, reock_raw, unclipped=config.compactness_unclipped)
         total += config.weight_holistic_compactness * hc_raw
+
+    if config.weight_total_perimeter and perimeter_data is not None:
+        _cut = (_perimeter_cut if _perimeter_cut is not None
+                else cut_length_from_indices(cut_edge_indices, perimeter_data))
+        tp_km = perimeter_data.to_km(total_perimeter(_cut, perimeter_data))
+        tp_pen = perimeter_penalty(_cut, perimeter_ref)
+        total += config.weight_total_perimeter * tp_pen
 
     pd_max = pd_mean = 0.0
     # force_pop_components exposes pd_max to the Tolerance Ratchet when the
@@ -559,6 +601,11 @@ def score_plan(
         holistic_splitting=hsplit_raw,
         county_excess_splits=cs_excess,
         county_unified_districts=cs_unified,
+        county_total_splits=cs_total_splits,
+        county_split_cap=cs_cap,
+        county_whole_shortfall=cs_shortfall,
+        total_perimeter=tp_km,
+        total_perimeter_penalty=tp_pen,
         polsby_popper=pp_raw,
         reock=reock_raw,
         holistic_compactness=hc_raw,

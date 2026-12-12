@@ -162,6 +162,8 @@ class ExportMixin:
                 dem_votes=dem,
                 gop_votes=gop,
                 pp_data=self.runner.pp_data,
+                perimeter_units_to_km=getattr(
+                    getattr(self.runner, "perimeter_data", None), "units_to_km", None),
                 reock_data=self.runner.reock_data,
                 county_ids=self.runner.county_array,
                 win_prob_at_55=cfg.election_win_prob_at_55,

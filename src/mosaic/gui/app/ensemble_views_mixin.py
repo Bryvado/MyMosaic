@@ -18,6 +18,7 @@ _LABELS = {
     "compactness": "Compactness",
     "polsby_popper": "Polsby-Popper",
     "reock": "Reock",
+    "total_perimeter_km": "Total Perimeter (km)",
     "county_congruence_penalty": "County Congruence (penalty)",
     "county_excess_splits": "County Excess Splits",
     "county_unified_districts": "Single-County Districts",
