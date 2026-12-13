@@ -43,7 +43,10 @@ from mosaic.recom.annealing import (
     relaunch_temperature,
 )
 from mosaic.recom.flip import flip_rate_curve, flip_step_ig
+from mosaic.recom.partition import create_compliant_partition
 from mosaic.recom.recombination import GraphContext, recom_step_ig, recom_step_ig_n3
+from mosaic.rules import HOUSE as RULES_HOUSE
+from mosaic.rules import compliance as RC
 from mosaic.scoring import score_plan
 from mosaic.scoring import trend as TR
 from mosaic.scoring.alignment import AlignmentData, alignment_ceiling_for_config
@@ -104,16 +107,20 @@ _RATCHET_FLOOR = 0.0025        # 0.25%
 _RATCHET_RAMP_START = 0.33     # ramp begins at the 33% mark
 
 
-def ratchet_ceiling(progress: float, start_tol: float, floor: float) -> float:
+def ratchet_ceiling(progress: float, start_tol: float, floor: float,
+                    ramp_start: float = _RATCHET_RAMP_START,
+                    ramp_end: float = 1.0) -> float:
     """Scheduled population-tolerance ceiling at a given run progress [0, 1].
 
-    Flat at start_tol until _RATCHET_RAMP_START, then linear down to floor at
-    progress 1.0. Callers clamp floor to start_tol (min) so the schedule is
-    monotonically non-increasing and never loosens a tight preset.
+    Flat at start_tol until ``ramp_start``, then linear down to floor at
+    ``ramp_end`` (the end of the run by default), and flat at floor after.
+    Callers clamp floor to start_tol (min) so the schedule is monotonically
+    non-increasing and never loosens a tight preset. A rule set's staged
+    start moves the window: it has to reach its own tolerance early.
     """
-    if progress <= _RATCHET_RAMP_START:
+    if progress <= ramp_start:
         return start_tol
-    frac = (progress - _RATCHET_RAMP_START) / (1.0 - _RATCHET_RAMP_START)
+    frac = (progress - ramp_start) / max(ramp_end - ramp_start, 1e-9)
     return start_tol + (floor - start_tol) * min(frac, 1.0)
 
 
@@ -123,6 +130,8 @@ def ratchet_step(
     start_tol: float,
     floor: float,
     map_max_dev: float,
+    ramp_start: float = _RATCHET_RAMP_START,
+    ramp_end: float = 1.0,
 ) -> float:
     """Next hard tolerance for one eligible ratchet point (all fractions).
 
@@ -132,7 +141,7 @@ def ratchet_step(
     floors the result, the hard value can sit above it (e.g. soft 1.4%, map
     1.7% -> 1.7%) instead of snapping to the schedule and stranding the map.
     """
-    soft = ratchet_ceiling(progress, start_tol, floor)
+    soft = ratchet_ceiling(progress, start_tol, floor, ramp_start, ramp_end)
     return min(active_tol, max(soft, map_max_dev))
 
 
@@ -664,8 +673,9 @@ class AlgorithmRunner:
         Fine Tune or Start from Plan) and remembers it; a reweight or a
         re-score passes the remembered one so the units do not move mid-run.
         """
-        num_districts, tolerance, ratchet_mode = self.state.get(
-            "num_districts", "pop_tolerance", "tolerance_ratchet_mode")
+        num_districts, tolerance, ratchet_mode, rule_set = self.state.get(
+            "num_districts", "pop_tolerance", "tolerance_ratchet_mode",
+            "rule_set")
 
         # Electoral Opportunity geography (smart targets): a local-pool sweep over
         # the whole state. Memoised, but it would otherwise run inside the first
@@ -716,7 +726,9 @@ class AlgorithmRunner:
 
         # With the Tolerance Ratchet on, pop-deviation components are forced so
         # pop_dev_max is available regardless of the deviation score's weight.
-        if (ratchet_mode or "off") in ("standard", "strict"):
+        # A rule set's staged start runs the ratchet whatever its setting.
+        if ((ratchet_mode or "off") in ("standard", "strict")
+                or (rule_set is not None and rule_set.staged)):
             skw["force_pop_components"] = True
 
         # Both compactness components share one ordered affected-region scan.
@@ -771,6 +783,25 @@ class AlgorithmRunner:
             return CL.EpochCsv(path="", terms=tuple(terms))
         return writer
 
+    def compliance_evaluator(self, rule_set, num_districts: int):
+        """A ComplianceEvaluator for ``rule_set`` (a RuleSetRun) on the
+        loaded map, or None without a map.
+
+        The run checks every plan it accepts with one; the interface checks
+        the plan on screen with another, built the same way, so the card
+        reads the same whichever one it shows.
+        """
+        if self.populations is None or self.graph_ctx is None or not num_districts:
+            return None
+        ctx = self.graph_ctx
+        return RC.ComplianceEvaluator(
+            rule_set.key, self.populations, num_districts, rule_set.tolerance,
+            county_ids=self.county_array, county_names=self.county_names,
+            perimeter_data=self.perimeter_data,
+            edge_u=ctx.edge_u, edge_v=ctx.edge_v,
+            subunit_ids=rule_set.subunit_ids,
+            subunit_names=rule_set.subunit_names)
+
     def _perf_meta(self, base_config, annealing_config, **run) -> dict:
         """The run's settings, for the performance log's sidecar.
 
@@ -804,7 +835,7 @@ class AlgorithmRunner:
          flip_enabled, flip_midpoint,
          tolerance_ratchet_mode,
          reanchor_mode, reanchor_gamma, reanchor_clamp, reanchor_damping,
-         rule_config,
+         rule_config, rule_set,
          hot_start_assignment, locked_districts) = self.state.get(
             "num_districts", "pop_tolerance", "max_iterations", "seed",
             "score_config", "annealing_config",
@@ -815,6 +846,7 @@ class AlgorithmRunner:
             "reanchor_mode", "reanchor_gamma", "reanchor_clamp",
             "reanchor_damping",
             "county_rule",
+            "rule_set",
             "hot_start_assignment",
             "hot_start_locked_districts",
         )
@@ -959,17 +991,32 @@ class AlgorithmRunner:
         # loosens). When on, force pop-deviation components so pop_dev_max is
         # available regardless of the deviation score's weight.
         ratchet_mode = tolerance_ratchet_mode or "off"
-        ratchet_on = ratchet_mode in ("standard", "strict")
-        ratchet_strict = ratchet_mode == "strict"
-        active_tolerance = tolerance
+        ratchet_ramp = (_RATCHET_RAMP_START, 1.0)
         ratchet_floor = min(_RATCHET_FLOOR, tolerance)
+        staged = (rule_set is not None and rule_set.staged
+                  and rule_set.tolerance < tolerance)
+        if staged:
+            # A staged start begins at the run's looser tolerance and has to
+            # be at the rule set's own by `staged_reach` of the run. So the
+            # ratchet runs whatever its setting, every iteration, with the
+            # rule set's floor and window -- and its limit follows the
+            # schedule rather than hugging the map (see `_apply_ratchet`).
+            ratchet_mode = "staged"
+            reach = min(1.0, max(0.05, float(rule_set.staged_reach)))
+            ratchet_ramp = (min(_RATCHET_RAMP_START, 0.5 * reach), reach)
+            ratchet_floor = rule_set.tolerance
+        ratchet_on = ratchet_mode in ("standard", "strict", "staged")
+        ratchet_strict = ratchet_mode in ("strict", "staged")
+        _staged_logged = -1
+        active_tolerance = tolerance
         if ratchet_on:
             # force_pop_components is set by _prepare_scoring, which reads the
             # ratchet mode itself, so a reweight cannot drop it.
             log.info(
                 f"Tolerance Ratchet ({ratchet_mode}): {tolerance*100:.2f}% -> "
                 f"{ratchet_floor*100:.2f}% over run progress "
-                f"[{_RATCHET_RAMP_START:.0%}, 100%]"
+                f"[{ratchet_ramp[0]:.0%}, {ratchet_ramp[1]:.0%}]"
+                + (f" (staged start of {rule_set.title})" if staged else "")
             )
         self.state.update(active_pop_tolerance=active_tolerance)
 
@@ -981,11 +1028,37 @@ class AlgorithmRunner:
             achieves (no stranding) and never below the schedule (no
             over-tightening ahead of plan). Only ever decreases active_tolerance.
             """
-            nonlocal active_tolerance
+            nonlocal active_tolerance, _staged_logged
+            if staged:
+                # The staged start's limit is its schedule. Hugging the map,
+                # as the ordinary ratchet does, waits for the scores to pull
+                # the deviation down, and at a tenth of a percent the
+                # population score is far too faint to: the run would end
+                # where it started. So new districts must meet the schedule,
+                # and the ones drawn before it tightened are redrawn into it
+                # as the run goes; moves only ever create districts inside
+                # the limit.
+                target = min(active_tolerance, ratchet_ceiling(
+                    iteration / max_iterations, tolerance, ratchet_floor,
+                    *ratchet_ramp))
+                if target < active_tolerance:
+                    active_tolerance = target
+                    # Logged every 0.05 percentage points, not every step.
+                    step = int(round(target * 2000.0))
+                    if step != _staged_logged or target <= ratchet_floor:
+                        if step != _staged_logged:
+                            log.info(
+                                "Staged start: tolerance %.3f%% at iteration "
+                                "%d (max deviation %.3f%%)", target * 100,
+                                iteration, current_ps.pop_dev_max)
+                        _staged_logged = step
+                    self.state.update(active_pop_tolerance=active_tolerance)
+                return
             # current_ps.pop_dev_max is a percentage; convert to a fraction.
             target = ratchet_step(
                 active_tolerance, iteration / max_iterations,
                 tolerance, ratchet_floor, current_ps.pop_dev_max / 100.0,
+                *ratchet_ramp,
             )
             if target < active_tolerance:
                 active_tolerance = target
@@ -1029,16 +1102,59 @@ class AlgorithmRunner:
                     status=AlgorithmStatus.PARTITIONING,
                     status_message="Creating initial partition...",
                 )
-                assignment = create_initial_partition(
-                    self.graph, self.populations, num_districts, tolerance,
-                    seed=seed,
-                    on_progress=lambda c, t: self.state.update(
-                        status_message=f"Creating district {c}/{t}..."
-                    ),
-                    should_cancel=lambda: (
-                        self.state.check_should_stop() or self.state.check_should_pause()
-                    ),
-                )
+
+                def _cancel_partition() -> bool:
+                    return (self.state.check_should_stop()
+                            or self.state.check_should_pause())
+
+                assignment = None
+                cancelled = False
+                if (rule_set is not None and rule_set.compliant_start
+                        and self.county_array is not None):
+                    # Compliant start: each county's floor(P_c / I) whole
+                    # districts are carved inside it first, then the rest of
+                    # the map is built as usual (mosaic.recom.partition).
+                    self.state.update(
+                        status_message="Carving whole districts in counties...")
+                    try:
+                        built = create_compliant_partition(
+                            self.graph, self.populations, num_districts,
+                            tolerance, self.county_array, seed=seed,
+                            on_progress=lambda c, t: self.state.update(
+                                status_message=f"Compliant start: district {c}/{t}..."),
+                            should_cancel=_cancel_partition,
+                        )
+                    except RuntimeError as exc:
+                        log.warning("Compliant start failed (%s); building an "
+                                    "ordinary starting plan instead.", exc)
+                        built = False
+                    if built is None:
+                        cancelled = True
+                    elif built:
+                        assignment = built.assignment
+                        names = self.county_names or []
+
+                        def _cname(c: int) -> str:
+                            return names[c] if c < len(names) else str(c)
+
+                        self.state.update(carved_districts=tuple(built.carved),
+                                          carve_skipped=tuple(built.skipped))
+                        log.info(
+                            "Compliant start: carved %d whole district(s) "
+                            "inside %d county(ies)%s.",
+                            len(built.carved), len({c for _d, c in built.carved}),
+                            ("; could not carve " + ", ".join(
+                                _cname(c) for c in built.skipped))
+                            if built.skipped else "")
+                if assignment is None and not cancelled:
+                    assignment = create_initial_partition(
+                        self.graph, self.populations, num_districts, tolerance,
+                        seed=seed,
+                        on_progress=lambda c, t: self.state.update(
+                            status_message=f"Creating district {c}/{t}..."
+                        ),
+                        should_cancel=_cancel_partition,
+                    )
                 if assignment is None:
                     self.state.request_resume()
                     self.state.update(status=AlgorithmStatus.IDLE, status_message="")
@@ -1110,6 +1226,103 @@ class AlgorithmRunner:
                 best_score_breakdown=_build_score_breakdown(current_ps,
                                                             base_config),
             )
+
+            # ── Rule set ─────────────────────────────────────────────────────
+            # No rule set active -- the default -- `compliance` is None and
+            # nothing below checks a plan or changes what the chain accepts.
+            # With one, every accepted plan is checked against each of its
+            # rules from scratch (mosaic.rules.compliance), and the best plan
+            # that passes them all is kept apart from the best-scoring one:
+            # the least total perimeter for Wasserman, the lowest score for
+            # the House rule.
+            compliance = tracker = None
+            _ramp_span = 0
+            _wass_share = 1.0
+            _report = None
+
+            def _offer_compliant(report) -> None:
+                """Keep the current plan if it is the best compliant one."""
+                if tracker.offer(assignment, report, _current_base):
+                    self.state.update(
+                        best_compliant_assignment=tracker.assignment,
+                        best_compliant_iteration=tracker.iteration,
+                        best_compliant_value=tracker.value,
+                        best_compliant_report=report,
+                        best_compliant_score=_current_base,
+                        best_compliant_breakdown=_build_score_breakdown(
+                            current_ps, base_config),
+                        best_compliant_cut_edges=current_ps.cut_edges)
+
+            def _compliance_finish() -> None:
+                if compliance is None:
+                    return
+                if tracker.assignment is None:
+                    log.info("Rule set %s: no plan passed every rule.",
+                             rule_set.title)
+                    return
+                rep = tracker.report
+                if tracker.criterion == "score":
+                    what = f", score {tracker.value:.1f}"
+                elif rep.perimeter_km is not None:
+                    unit = ("km" if self.perimeter_data.units_to_km
+                            else "map units")
+                    what = f", total perimeter {rep.perimeter_km:,.1f} {unit}"
+                else:
+                    what = ""
+                log.info("Rule set %s: best compliant plan at iteration %d%s.",
+                         rule_set.title, tracker.iteration, what)
+
+            if rule_set is not None:
+                compliance = self.compliance_evaluator(rule_set, num_districts)
+            if compliance is not None:
+                tracker = RC.BestCompliantTracker(
+                    "score" if rule_set.key == RULES_HOUSE else "perimeter")
+                # The ramp only means something with the Wasserman score on.
+                if (steer_config.weight_wasserman_splits > 0
+                        or steer_config.weight_wasserman_shortfall > 0):
+                    _ramp_span = rule_set.ramp_iterations(max_iterations)
+                _report = compliance.evaluate(assignment, 0)
+                self.state.update(compliance=_report)
+                _offer_compliant(_report)
+                log.info(
+                    "Rule set %s: %s at the start.%s", rule_set.title,
+                    "every rule passes" if _report.all_pass else
+                    "failing " + ", ".join(c.label for c in _report.checks
+                                           if not c.passed),
+                    (f" Wasserman weights ramp from "
+                     f"{rule_set.ramp_start_share:.0%} to full by iteration "
+                     f"{_ramp_span}." if _ramp_span else ""))
+
+            def _wass_part(ps) -> float:
+                """The Wasserman score's share of a plan's steering total."""
+                return (steer_config.weight_wasserman_splits
+                        * ps.wasserman_splits_score
+                        + steer_config.weight_wasserman_shortfall
+                        * ps.wasserman_shortfall_score)
+
+            # A staged start's stragglers: districts drawn before the limit
+            # tightened and still outside it. Moves only ever create districts
+            # inside the limit, but nothing makes the chain redraw one that
+            # is already outside, and the population score is far too faint
+            # at a tenth of a percent to. So at acceptance each straggler
+            # costs what one county rule violation costs (the temperature,
+            # without the Wasserman score), and a move that redraws one wins
+            # the way a move that mends a split does.
+            _pops_f = self.populations.astype(np.float64)
+
+            def _stragglers(asg) -> int:
+                if not staged:
+                    return 0
+                dp = np.bincount(asg, weights=_pops_f, minlength=num_districts)
+                return int(np.count_nonzero(
+                    np.abs(dp - ideal_pop) > active_tolerance * ideal_pop + 1e-6))
+
+            def _straggler_weight() -> float:
+                w = 10.0 * max(steer_config.weight_wasserman_splits,
+                               steer_config.weight_wasserman_shortfall)
+                if w > 0.0:
+                    return w * _wass_share
+                return ann.temperature if ann is not None else 0.0
 
             # ── Annealing init ───────────────────────────────────────────────
             if annealing_config.enabled:
@@ -1226,6 +1439,7 @@ class AlgorithmRunner:
                          tally.V, CR.PHASE_LABELS[phase], at)
 
             def _rule_finish() -> None:
+                _compliance_finish()
                 if rule is None:
                     return
                 _rule_phase_end(rule.phase, iteration)
@@ -1472,6 +1686,23 @@ class AlgorithmRunner:
                     best_breakdown = breakdown
                     best_cuts = current_ps.cut_edges
 
+                # 3b. The best compliant plan too: its score was in the old
+                #     units. Ranked by score (the House rule set), its rank
+                #     moves with it; ranked by perimeter it does not.
+                if tracker is not None and tracker.assignment is not None:
+                    _bc = tracker.assignment
+                    _bc_skw, _bc_cache = self._prepare_scoring(
+                        new_config, _bc, perimeter_ref=self._perimeter_ref)
+                    _bc_ps = score_plan(ctx.compute_cut_edges(_bc), new_config,
+                                        assignment=_bc, **_bc_skw)
+                    tracker.rescore(_bc_ps.total)
+                    self.state.update(
+                        best_compliant_value=tracker.value,
+                        best_compliant_score=_bc_ps.total,
+                        best_compliant_breakdown=_build_score_breakdown(
+                            _bc_ps, new_config),
+                        best_compliant_cut_edges=_bc_ps.cut_edges)
+
                 # 4. Temperature is a scale on score differences, so it only
                 #    means the same thing after being scaled the way the scores
                 #    were. The cooling rate is a per-iteration ratio and is
@@ -1571,6 +1802,10 @@ class AlgorithmRunner:
                     reanchor_mode=reanchor_mode,
                     county_rule=(dict(vars(rule_config)) if rule is not None
                                  else None),
+                    rule_set=(None if rule_set is None else {
+                        "key": rule_set.key, "tolerance": rule_set.tolerance,
+                        "staged": rule_set.staged, "ramp": rule_set.ramp,
+                        "compliant_start": rule_set.compliant_start}),
                     locked_districts=len(locked_districts),
                     hot_start=hot_start_assignment is not None,
                     epoch_length=delta_log.epoch,
@@ -1659,6 +1894,9 @@ class AlgorithmRunner:
                     )
                     perf.resume()
 
+                if _ramp_span:
+                    _wass_share = (rule_set.ramp_share(iteration, max_iterations)
+                                   if iteration < _ramp_span else 1.0)
                 if rule is not None:
                     _left = rule.begin(
                         iteration, tally.V,
@@ -1796,6 +2034,18 @@ class AlgorithmRunner:
                     if rule is not None:
                         _e_cur += rule.weight * _v_cur
                         _e_prop += rule.weight * _v_prop
+                    if _wass_share < 1.0:
+                        # The Wasserman rule set's ramp, the House rule's way
+                        # of applying a rule delicately: early on the chain
+                        # weighs the county rule at a share of its weight, so
+                        # the search is not frozen before it has moved. The
+                        # plan's own score keeps the full weight.
+                        _e_cur -= (1.0 - _wass_share) * _wass_part(current_ps)
+                        _e_prop -= (1.0 - _wass_share) * _wass_part(proposed_ps)
+                    if staged and active_tolerance < tolerance:
+                        _sw = _straggler_weight()
+                        _e_cur += _sw * _stragglers(assignment)
+                        _e_prop += _sw * _stragglers(new_assignment)
                     is_worse = _e_prop > _e_cur
                     accepted = accept_proposal(_e_cur, _e_prop, ann)
                     cool_temperature(ann)
@@ -1836,6 +2086,11 @@ class AlgorithmRunner:
                     # taking the plan and the update as the update.
                     _shown = assignment.copy()
                     _breakdown = _build_score_breakdown(current_ps, base_config)
+                    _rules = {}
+                    if compliance is not None:
+                        _report = compliance.evaluate(assignment, iteration)
+                        _offer_compliant(_report)
+                        _rules = {"compliance": _report}
                     perf.accepted(_move_i)
                     perf.lap(PF.APPLY)
                     self.state.update(
@@ -1846,6 +2101,7 @@ class AlgorithmRunner:
                         current_cut_edges=current_ps.cut_edges,
                         successful_steps=self.state.successful_steps + 1,
                         score_breakdown=_breakdown,
+                        **_rules,
                     )
                 else:
                     if rule is not None:

@@ -18,6 +18,7 @@ NEEDS = {
     "elections": "Needs election results: a Democratic and a Republican "
                  "vote column.",
     "batch": "Needs a batch of runs. Start one from Advanced > Batch Runs.",
+    "rule_set": "Needs an active rule set: choose one from the Rules menu.",
 }
 
 
@@ -58,6 +59,9 @@ CATALOG: tuple[Visual, ...] = (
     Visual("district_table", "District table",
            "Population, deviation, shares and compactness per district.",
            "panel_district_info"),
+    Visual("compliance", "Rule compliance",
+           "Each rule of the active rule set, pass or fail, and the best "
+           "plan that passes them all.", "panel_compliance", "rule_set"),
     Visual("batch_hist", "Batch histogram",
            "Any summary metric across all runs, with the median marked.",
            "popup_ens_hist", "batch", dockable=False),

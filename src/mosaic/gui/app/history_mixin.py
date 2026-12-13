@@ -59,7 +59,9 @@ _RUN_FIELDS = (
 
 _ANNEALING_FIELDS = (
     ("enabled", "_ann_enabled"),
+    ("temp_mode", "_temp_mode"),
     ("initial_temp_factor", "_temp_factor"),
+    ("initial_temp", "_temp_fixed"),
     ("cooling_mode", "_cool_mode"),
     ("guide_fraction", "_guide_frac"),
     ("target_temp", "_target_temp"),
@@ -355,6 +357,7 @@ class HistoryMixin:
         self._sync_tolerance_people()
         self._apply_fields(_ANNEALING_FIELDS, config.get("annealing"))
         self._on_ann_toggle()
+        self._on_temp_mode()
         self._on_cool_mode()
         self._on_launch_watch_toggle()
 

@@ -60,11 +60,15 @@ class ExportMixin:
         output_path = output_dir() / f"assignments_{timestamp}.csv"
         self._do_export_to_path(output_path)
 
-    def _do_export_to_path(self, output_path: Path) -> None:
-        """Export labeled assignment CSV to a specific path."""
+    def _do_export_to_path(self, output_path: Path, assignment=None) -> None:
+        """Export labeled assignment CSV to a specific path: the plan on
+        screen, or ``assignment`` (the best compliant plan) when given."""
         with self.state._lock:
             current = (self.state.current_assignment.copy()
                        if self.state.current_assignment is not None else None)
+        on_screen = assignment is None
+        if not on_screen:
+            current = np.asarray(assignment).copy()
         if self.runner is None or current is None:
             return
         from mosaic.io import save_assignments
@@ -94,7 +98,8 @@ class ExportMixin:
         self.state.update(
             status_message=f"Assignments saved to {output_path}"
             + (f" (county rule table: {side.name})" if side else ""))
-        self._saved_plan = current.copy()   # mark the plan clean for the unsaved-changes guard
+        if on_screen:
+            self._saved_plan = current.copy()   # mark the plan clean for the unsaved-changes guard
         # The history lists what each run produced; the snapshot was taken
         # when that run started, so the file is noted against it now.
         self._record_assignment_csv(output_path)

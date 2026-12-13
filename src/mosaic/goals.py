@@ -412,7 +412,7 @@ GOALS_BY_ID: dict[str, Goal] = {g.gid: g for g in GOALS}
 # the Score Contributors panel shows them outside any goal group.
 ADVANCED_SECTIONS: tuple[str, ...] = (
     "cut_edges", "polsby_popper", "reock", "county_bias", "county_splits",
-    "total_perimeter",
+    "total_perimeter", "wasserman_rules",
 )
 
 

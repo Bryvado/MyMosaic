@@ -300,6 +300,8 @@ class MenuMixin:
         ("county_bias", "_county_bias_enabled", "_on_county_bias_toggle",
          "County-Edge Bias"),
         ("county_splits", "_cs_enabled", "_on_cs_toggle", "Classic Splitting"),
+        ("wasserman_rules", "_wass_enabled", "_on_wass_toggle",
+         "Wasserman rules"),
         ("pop_deviation", "_popdev_enabled", "_on_popdev_score_toggle",
          "Population Deviation"),
         ("alignment", "_alignment_enabled", "_on_alignment_toggle",
@@ -329,7 +331,8 @@ class MenuMixin:
         ("cut_edges", "weight", "_w_cut_edges"),
         ("county_splits", "weight_excess", "_w_county_excess"),
         ("county_splits", "weight_unified", "_w_county_unified"),
-        ("county_splits", "wasserman", "_cs_wasserman"),
+        ("wasserman_rules", "weight_splits", "_w_wasserman_splits"),
+        ("wasserman_rules", "weight_shortfall", "_w_wasserman_shortfall"),
         ("holistic_splitting", "weight", "_w_holistic_splitting"),
         ("holistic_splitting", "unclipped", "_hsplit_unclipped"),
         ("county_bias", "multiplier", "_county_bias"),
@@ -392,7 +395,8 @@ class MenuMixin:
             "majority_chance")},
         **{s: "demographic" for s in (
             "representation", "minority_cohesion", "community_congruence")},
-        **{s: "county" for s in ("county_splits", "holistic_splitting", "county_bias")},
+        **{s: "county" for s in ("county_splits", "wasserman_rules",
+                                 "holistic_splitting", "county_bias")},
         "alignment": "reference plan",
     }
 
@@ -401,7 +405,9 @@ class MenuMixin:
     _FOCUS_LABELS = {"none": "All residents", "rep": "Republican",
                      "dem": "Democratic"}
 
-    def _preset_from_widgets(self) -> dict:
+    def _preset_from_widgets(self, geography: bool = False) -> dict:
+        """The scoring on screen as a preset. ``geography`` adds the active
+        rule set's geography test, which only preset files carry."""
         from mosaic.presets import default_preset
         p = default_preset()
         for sec, chk, *_ in self._PRESET_SCORES:
@@ -428,6 +434,7 @@ class MenuMixin:
         modes = {v: k for k, v in self._REANCHOR_LABELS.items()}
         p["reanchor"]["mode"] = modes[dpg.get_value(self._reanchor_mode)]
         p["trend"].update(self._trend_preset_values())
+        p["rule_set"] = self._rules_preset_values(geography=geography)
         return p
 
     @staticmethod
@@ -467,6 +474,9 @@ class MenuMixin:
                       self._REANCHOR_LABELS[p["reanchor"]["mode"]])
         self._on_reanchor_mode()
         self._on_county_rule_toggle()
+        # Which rule set is active: after the House rule's switch, which it
+        # follows, and before the scores, which may switch its score back.
+        self._apply_rules_preset(p["rule_set"])
         self._preset_set(self._pop_dev_harbor,
                          p["pop_deviation"]["safe_harbor"] * 100.0)
         self._sync_harbor_people()
@@ -627,7 +637,7 @@ class MenuMixin:
             p = p.with_suffix(".toml")
         try:
             write_preset(p, preset if preset is not None
-                         else self._preset_from_widgets())
+                         else self._preset_from_widgets(geography=True))
         except Exception as e:
             self.state.update(status_message=f"Could not save preset: {e}")
             return
@@ -674,6 +684,10 @@ class MenuMixin:
         except ValueError as e:
             self.state.update(status_message=f"Could not apply preset '{p.name}': {e}")
             return
+        # A rule set's run settings travel with its preset file (Apply
+        # writes them there); a Goals edit, which also goes through
+        # _apply_preset, must not put them back.
+        self._apply_rules_run_settings(preset["rule_set"])
         if warnings:
             other.append(f"{len(warnings)} preset warnings (see log)")
         self._push_recent_preset(str(p))

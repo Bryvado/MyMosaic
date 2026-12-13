@@ -533,7 +533,8 @@ class IOMixin:
     # Start; cleared (with restore) on Reset or when the shapefile or district
     # count changes, since each invalidates the on-screen map it reseeds from.
     _FINE_TUNE_PRESET = {
-        "ann": True, "cool": "Guided (recommended)", "temp": 0.01,
+        "ann": True, "cool": "Guided (recommended)",
+        "temp_mode": "Factor x score", "temp": 0.01,
         "guide": 0.80, "watch": False, "n3": 50, "flip_en": True, "flip_mid": 75,
     }
 
@@ -562,6 +563,7 @@ class IOMixin:
         return {
             "ann":      dpg.get_value(self._ann_enabled),
             "cool":     dpg.get_value(self._cool_mode),
+            "temp_mode": dpg.get_value(self._temp_mode),
             "temp":     dpg.get_value(self._temp_factor),
             "guide":    dpg.get_value(self._guide_frac),
             "watch":    dpg.get_value(self._launch_watch_enabled),
@@ -575,6 +577,7 @@ class IOMixin:
         toggle callbacks so the sub-control groups show/hide correctly."""
         dpg.set_value(self._ann_enabled, s["ann"])
         dpg.set_value(self._cool_mode, s["cool"])
+        dpg.set_value(self._temp_mode, s.get("temp_mode", self._TEMP_MODES[0]))
         dpg.set_value(self._temp_factor, s["temp"])
         dpg.set_value(self._guide_frac, s["guide"])
         dpg.set_value(self._launch_watch_enabled, s["watch"])
@@ -582,6 +585,7 @@ class IOMixin:
         dpg.set_value(self._flip_enabled, s["flip_en"])
         dpg.set_value(self._flip_midpoint, s["flip_mid"])
         self._on_ann_toggle()
+        self._on_temp_mode()
         self._on_cool_mode()
         self._on_launch_watch_toggle()
 
@@ -984,6 +988,8 @@ class IOMixin:
         # it says nothing about this one: back to the shipped table until the
         # cache or the user supplies one for the new file.
         self._reset_calibration()
+        # A geography test describes one map; the next one is tested afresh.
+        self._reset_rules_for_new_map()
         # Manual opportunity targets count districts on one map's demographics.
         self._reset_opportunity_targets()
         # Drop the map fill immediately so no stale overlay from the previous

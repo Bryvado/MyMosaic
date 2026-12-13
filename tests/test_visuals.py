@@ -11,8 +11,8 @@ def test_catalogue_covers_the_design():
     assert {"Likely seats", "Districts by party share", "Win chance", "Score",
             "What is driving the score", "How the goals move together",
             "Temperature", "Entropy",
-            "Comet plot", "District table", "Batch histogram",
-            "Batch scatterplot"} == titles
+            "Comet plot", "District table", "Rule compliance",
+            "Batch histogram", "Batch scatterplot"} == titles
     assert all(v.shows.endswith(".") and "\n" not in v.shows for v in V.CATALOG)
     assert V.DEFAULT_ROW == ("score", "party_share", "likely_seats")
     assert all(V.BY_KEY[k].dockable for k in V.DEFAULT_ROW)

@@ -22,7 +22,11 @@ from mosaic.scoring.community_congruence import score_community_congruence
 
 # Module-scope scorer imports: nothing imports score.py back, so lazy
 # per-call imports would just be hot-loop overhead.
-from mosaic.scoring.county_splits import score_county_splits, wasserman_counts
+from mosaic.scoring.county_splits import (
+    WASSERMAN_SCALE,
+    score_county_splits,
+    wasserman_counts,
+)
 from mosaic.scoring.holistic_compactness import holistic_compactness_from_scores
 from mosaic.scoring.holistic_competitiveness import holistic_competitiveness_from_shares
 from mosaic.scoring.holistic_proportionality import holistic_proportionality_from_shares
@@ -64,13 +68,16 @@ class ScoreConfig:
     weight_cut_edges: float = 1.0
     weight_county_excess: float = 0.0   # over-allowance splits (county-side view)
     weight_county_unified: float = 0.0  # missed single-county districts
-    county_wasserman: bool = False      # Classic Splitting: Wasserman county rule
     weight_holistic_splitting: float = 0.0
     holistic_splitting_unclipped: bool = True   # uncapped penalty (annealing gradient)
     weight_polsby_popper: float = 0.0
     weight_reock: float = 0.0
     weight_holistic_compactness: float = 0.0
     weight_total_perimeter: float = 0.0  # sum of district perimeters vs starting plan
+    # Wasserman rules: 10 per split over the k - 1 cap, and 10 per whole
+    # district a county is short of floor(P_c / I) (rule 3).
+    weight_wasserman_splits: float = 0.0
+    weight_wasserman_shortfall: float = 0.0
     compactness_unclipped: bool = True   # clipped then flat-landing ease-out (gradient)
     weight_pop_deviation: float = 0.0
     pop_deviation_safe_harbor: float = 0.0   # fractional; 0 = no safe harbor
@@ -148,10 +155,13 @@ class PlanScore:
     alignment_min_ret: float = 0.0     # worst-district cohesion as % (display only)
     county_excess_splits: int = 0
     county_unified_districts: int = 0
-    # Wasserman county rule (display): total splits, the k - 1 cap, shortfall
+    # Wasserman rules: total splits, the k - 1 cap, rule 3 shortfall, and
+    # the two penalties (10 per split over the cap, 10 per missing district)
     county_total_splits: int = 0
     county_split_cap: int = 0
     county_whole_shortfall: int = 0
+    wasserman_splits_score: float = 0.0
+    wasserman_shortfall_score: float = 0.0
     # Total Perimeter: measurement in km (native units on a geographic CRS)
     # and the penalty 100 * interior length / starting plan's
     total_perimeter: float = 0.0
@@ -248,6 +258,7 @@ def score_plan(
     align_mean_ret = align_min_ret = 0.0
     cs_excess = cs_unified = 0
     cs_total_splits = cs_cap = cs_shortfall = 0
+    ws_splits_score = ws_short_score = 0.0
     tp_km = tp_pen = 0.0
     mm_raw = eg_raw = seats_raw = 0.0
     seats_penalty = 0.0
@@ -266,36 +277,48 @@ def score_plan(
     # excess/unified county scorers and holistic_splitting all need the same
     # CxD population matrix; build it once and share it.
     _co_di_pop = None
-    _need_cxd = bool(config.weight_county_excess or config.weight_county_unified
-                     or config.weight_holistic_splitting)
+    _need_classic = bool(config.weight_county_excess
+                         or config.weight_county_unified
+                         or config.weight_holistic_splitting)
+    _need_cxd = bool(_need_classic or config.weight_wasserman_splits
+                     or config.weight_wasserman_shortfall)
     if _need_cxd and assignment is not None and county_ids is not None \
             and county_data is not None and n_districts is not None:
         _co_di_pop = build_county_district_matrix(
             assignment, county_ids, n_districts, county_data,
         )
 
-    if _need_cxd \
+    if _need_classic \
             and assignment is not None \
             and county_ids is not None and populations is not None \
             and n_districts is not None:
         _ideal = (ideal_pop if ideal_pop is not None
                   else float(populations.sum()) / n_districts)
-        if config.county_wasserman:
-            cs_total_splits, cs_cap, cs_excess, cs_shortfall, cs_unified = wasserman_counts(
-                assignment, county_ids, populations, _ideal, n_districts,
-                co_di_pop=_co_di_pop,
-                required=county_data.required if county_data is not None else None,
-            )
-            cs_excess_score = 10.0 * cs_excess
-            cs_unified_score = 10.0 * cs_shortfall
-        else:
-            cs_excess_score, cs_unified_score, cs_excess, cs_unified = score_county_splits(
-                assignment, county_ids, populations, _ideal,
-                tolerance if tolerance is not None else 0.05, n_districts,
-                county_data=county_data, co_di_pop=_co_di_pop,
-            )
+        cs_excess_score, cs_unified_score, cs_excess, cs_unified = score_county_splits(
+            assignment, county_ids, populations, _ideal,
+            tolerance if tolerance is not None else 0.05, n_districts,
+            county_data=county_data, co_di_pop=_co_di_pop,
+        )
         total += config.weight_county_excess * cs_excess_score
         total += config.weight_county_unified * cs_unified_score
+
+    # Wasserman rules: its own score, beside Classic Splitting rather than in
+    # place of it. Splits are sum(touches_c - 1) against the k - 1 cap; whole
+    # districts are read from precincts (see wasserman_counts).
+    if (config.weight_wasserman_splits or config.weight_wasserman_shortfall) \
+            and assignment is not None and county_ids is not None \
+            and populations is not None and n_districts is not None:
+        _ideal = (ideal_pop if ideal_pop is not None
+                  else float(populations.sum()) / n_districts)
+        cs_total_splits, cs_cap, _ws_excess, cs_shortfall, _ws_whole = wasserman_counts(
+            assignment, county_ids, populations, _ideal, n_districts,
+            co_di_pop=_co_di_pop,
+            required=county_data.required if county_data is not None else None,
+        )
+        ws_splits_score = WASSERMAN_SCALE * _ws_excess
+        ws_short_score = WASSERMAN_SCALE * cs_shortfall
+        total += config.weight_wasserman_splits * ws_splits_score
+        total += config.weight_wasserman_shortfall * ws_short_score
 
     if config.weight_holistic_splitting and assignment is not None \
             and county_ids is not None and populations is not None \
@@ -604,6 +627,8 @@ def score_plan(
         county_total_splits=cs_total_splits,
         county_split_cap=cs_cap,
         county_whole_shortfall=cs_shortfall,
+        wasserman_splits_score=ws_splits_score,
+        wasserman_shortfall_score=ws_short_score,
         total_perimeter=tp_km,
         total_perimeter_penalty=tp_pen,
         polsby_popper=pp_raw,

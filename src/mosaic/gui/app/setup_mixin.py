@@ -141,6 +141,7 @@ class SetupMixin:
         self._build_pp_panel()
         self._build_reock_panel()
         self._build_tp_panel()
+        self._build_wass_panel()
         self._build_representation_panel()
         self._build_minority_cohesion_panel()
         self._build_community_congruence_panel()
@@ -159,6 +160,8 @@ class SetupMixin:
         self._build_excess_panel()
         self._build_phase_panel()
         self._build_visual_panels()
+        self._build_compliance_panel()
+        self._build_rules_dialogs()
 
         # ── Main window ───────────────────────────────────────────────────────
         # The page may scroll on short displays. Map children block wheel
@@ -204,6 +207,16 @@ class SetupMixin:
                         label="Save District Info",
                         enabled=False,
                         callback=self._on_file_save_metrics,
+                    )
+                    self._file_save_compliant_item = dpg.add_menu_item(
+                        label="Save Best Compliant Plan",
+                        enabled=False,
+                        callback=self._on_save_best_compliant,
+                    )
+                    self._tooltip(
+                        self._file_save_compliant_item,
+                        "The best plan that passes every rule of the active "
+                        "rule set (Rules menu), as an assignments CSV.",
                     )
                     dpg.add_separator()
                     dpg.add_menu_item(
@@ -254,6 +267,7 @@ class SetupMixin:
                     dpg.add_menu_item(
                         label="Clear All Scores",
                         callback=self._on_clear_scores)
+                self._build_rules_menu()
                 with dpg.menu(label="Appearance"):
                     dpg.add_text("Theme")
                     self._theme_radio = dpg.add_radio_button(
@@ -332,6 +346,10 @@ class SetupMixin:
                     self._panel_cs_item = dpg.add_menu_item(
                         label="Classic Splitting", check=True, default_value=False,
                         callback=self._on_panel_cs_toggle,
+                    )
+                    self._panel_wass_item = dpg.add_menu_item(
+                        label="Wasserman Rules", check=True, default_value=False,
+                        callback=self._on_panel_wass_toggle,
                     )
                     self._panel_rule_item = dpg.add_menu_item(
                         label="County Rule", check=True, default_value=False,

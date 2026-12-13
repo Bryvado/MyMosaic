@@ -302,6 +302,7 @@ ALWAYS = frozenset({SCORE, TEMPERATURE, ACCEPTANCE, CUT_EDGES})
 
 # Series -> the score weights that switch it on (any one non-zero).
 _COUNTIES = ("weight_county_excess", "weight_county_unified")
+_WASSERMAN = ("weight_wasserman_splits", "weight_wasserman_shortfall")
 _COMPACT = ("weight_holistic_compactness",)
 _REPRESENTATION = ("weight_representation",)
 _COHESION = ("weight_minority_cohesion",)
@@ -310,9 +311,9 @@ SERIES_WEIGHTS: dict[str, tuple[str, ...]] = {
     "county_splits_score_history": _COUNTIES,
     "county_excess_splits_history": _COUNTIES,
     "county_unified_districts_history": _COUNTIES,
-    "county_total_splits_history": _COUNTIES,
-    "county_split_cap_history": _COUNTIES,
-    "county_whole_shortfall_history": _COUNTIES,
+    "county_total_splits_history": _WASSERMAN,
+    "county_split_cap_history": _WASSERMAN,
+    "county_whole_shortfall_history": _WASSERMAN,
     "total_perimeter_history": ("weight_total_perimeter",),
     "mm_history": ("weight_mean_median",),
     "eg_history": ("weight_efficiency_gap",),

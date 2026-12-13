@@ -17,6 +17,11 @@ Values use ScoreConfig units (fractions, "fair"/"favor_dem"/"favor_rep").
 A preset is the scoring slice of a fuller run config. The `mosaic_preset` key
 marks the file type, so a preset is never mistaken for a run config (or the
 reverse); a run config can point at one with `preset = "<file>"`.
+
+``[rule_set]`` is the one exception to "scoring only". A rule set (Rules menu)
+is a package of scores and the run settings that make them work, so applying
+one has to restore both. Its section is inert with ``active = "none"``, which
+is what every preset written before rule sets existed reads as.
 """
 
 from __future__ import annotations
@@ -41,15 +46,18 @@ _DIRECTIONS = ("fair", "favor_dem", "favor_rep")
 _REANCHOR_MODES = ("off", "level", "influence")
 _PARTIES = ("dem", "rep")
 _FOCUS = ("none", "rep", "dem")
+RULE_SET_KEYS = ("none", "wasserman", "house")
 
 # section -> key -> (default, allowed values or None). Defaults match the GUI's
 # widget defaults, so a key missing from a file loads as a fresh app would.
 SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
     "cut_edges": {"enabled": (False, None), "weight": (1, None)},
     "county_splits": {"enabled": (False, None), "weight_excess": (1, None),
-                      "weight_unified": (1, None),
-                      # Wasserman county rule: replaces both components.
-                      "wasserman": (False, None)},
+                      "weight_unified": (1, None)},
+    # Wasserman rules: excess splits over the k - 1 cap, and the rule 3
+    # whole-district shortfall. Each unit costs 10 at weight 1.
+    "wasserman_rules": {"enabled": (False, None), "weight_splits": (1, None),
+                        "weight_shortfall": (1, None)},
     "holistic_splitting": {"enabled": (False, None), "weight": (25, None),
                            "unclipped": (True, None)},
     "county_bias": {"enabled": (False, None), "multiplier": (5, None)},
@@ -114,6 +122,25 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
                     "end_weight": (50.0, None),
                     "legal_variation_pct": (5.0, None),
                     "repair_rate": (0.25, None)},
+    # The active rule set (mosaic.rules) and the run settings it applied.
+    # tolerance_pct is rule 2's hard limit; the staged start begins the run
+    # at staged_tolerance_pct and lets the Tolerance Ratchet reach the limit
+    # by staged_reach_pct of the run. The ramp grows the Wasserman weights
+    # from ramp_start_pct of full over the first ramp_end_pct of the run.
+    # iterations and initial_temp 0 leave those settings as they are.
+    # geography is the cached geography test, as JSON, with its own key.
+    "rule_set": {"active": ("none", RULE_SET_KEYS),
+                 "tolerance_pct": (0.1, None),
+                 "staged_start": (False, None),
+                 "staged_tolerance_pct": (0.5, None),
+                 "staged_reach_pct": (70, None),
+                 "ramp": (True, None), "ramp_start_pct": (20, None),
+                 "ramp_end_pct": (40, None),
+                 "dominance": (5.0, None),
+                 "compliant_start": (True, None),
+                 "iterations": (0, None), "initial_temp": (0.0, None),
+                 "subunit_column": ("", None),
+                 "geography": ("", None)},
 }
 
 
@@ -149,6 +176,14 @@ NUMERIC_BOUNDS = {
     ("county_rule", "end_weight"): (1.0, math.inf),
     ("county_rule", "legal_variation_pct"): (0.0, 50.0),
     ("county_rule", "repair_rate"): (0.0, 1.0),
+    ("rule_set", "tolerance_pct"): (0.01, 10.0),
+    ("rule_set", "staged_tolerance_pct"): (0.01, 10.0),
+    ("rule_set", "staged_reach_pct"): (1, 100),
+    ("rule_set", "ramp_start_pct"): (1, 100),
+    ("rule_set", "ramp_end_pct"): (1, 100),
+    ("rule_set", "dominance"): (0.0, math.inf),
+    ("rule_set", "iterations"): (0, math.inf),
+    ("rule_set", "initial_temp"): (0.0, math.inf),
 }
 
 
@@ -181,6 +216,29 @@ def _coerce(value: Any, default: Any, allowed: tuple | None) -> Any:
     return value
 
 
+def _migrate(data: dict[str, Any], warnings: list[str]) -> dict[str, Any]:
+    """Read keys that have moved since they were written.
+
+    ``county_splits.wasserman`` switched Classic Splitting's two components
+    to the Wasserman rules. Those are a score of their own now, so a preset
+    that had it on carries Classic Splitting's switch and weights over to
+    ``[wasserman_rules]`` and leaves Classic Splitting off.
+    """
+    cs = data.get("county_splits")
+    if not isinstance(cs, dict) or "wasserman" not in cs:
+        return data
+    data = {**data, "county_splits": dict(cs)}
+    on = data["county_splits"].pop("wasserman")
+    if on is True and "wasserman_rules" not in data:
+        data["wasserman_rules"] = {
+            "enabled": data["county_splits"].get("enabled", False),
+            "weight_splits": data["county_splits"].get("weight_excess", 1),
+            "weight_shortfall": data["county_splits"].get("weight_unified", 1)}
+        data["county_splits"]["enabled"] = False
+        warnings.append("county_splits.wasserman is now [wasserman_rules]")
+    return data
+
+
 def parse_preset(data: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[str]]:
     """Validate raw TOML data against SCHEMA.
 
@@ -192,6 +250,7 @@ def parse_preset(data: dict[str, Any]) -> tuple[dict[str, dict[str, Any]], list[
     out = default_preset()
     warnings: list[str] = []
     errors: list[str] = []
+    data = _migrate(data, warnings)
     if data[PRESET_MARKER] != PRESET_VERSION:
         warnings.append(f"written by preset version {data[PRESET_MARKER]}")
     for sec, body in data.items():
@@ -299,7 +358,8 @@ def to_score_config(preset: dict[str, dict[str, Any]], **overrides: Any) -> Scor
         weight_cut_edges=w("cut_edges"),
         weight_county_excess=w("county_splits", "weight_excess"),
         weight_county_unified=w("county_splits", "weight_unified"),
-        county_wasserman=p["county_splits"]["wasserman"],
+        weight_wasserman_splits=w("wasserman_rules", "weight_splits"),
+        weight_wasserman_shortfall=w("wasserman_rules", "weight_shortfall"),
         weight_holistic_splitting=w("holistic_splitting"),
         holistic_splitting_unclipped=p["holistic_splitting"]["unclipped"],
         weight_polsby_popper=w("polsby_popper"),

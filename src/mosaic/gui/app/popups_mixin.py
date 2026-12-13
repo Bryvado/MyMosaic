@@ -324,16 +324,42 @@ class PopupsMixin:
             dpg.add_separator()
 
             with dpg.group(tag="ann_body"):
-                self._temp_factor = dpg.add_slider_float(
-                    label="Initial Temp Factor",
-                    default_value=0.2, min_value=0.01, max_value=2.0,
-                    format="%.3f", width=260,
-                )
+                with dpg.group(horizontal=True):
+                    dpg.add_text("Initial temperature:")
+                    self._temp_mode = dpg.add_radio_button(
+                        items=list(self._TEMP_MODES),
+                        default_value=self._TEMP_MODES[0],
+                        callback=self._on_temp_mode, horizontal=True,
+                    )
                 self._tooltip(
-                    self._temp_factor,
-                    "Sets the starting willingness to accept a higher score. "
-                    "Larger values allow more exploration.",
+                    self._temp_mode,
+                    "A factor times the starting plan's score, or a fixed "
+                    "temperature. A rule set's guided settings use Fixed: its "
+                    "temperature is measured from the moves themselves.",
                 )
+                with dpg.group(tag="temp_factor_controls"):
+                    self._temp_factor = dpg.add_slider_float(
+                        label="Initial Temp Factor",
+                        default_value=0.2, min_value=0.01, max_value=2.0,
+                        format="%.3f", width=260,
+                    )
+                    self._tooltip(
+                        self._temp_factor,
+                        "Sets the starting willingness to accept a higher score. "
+                        "Larger values allow more exploration.",
+                    )
+                with dpg.group(tag="temp_fixed_controls", show=False):
+                    self._temp_fixed = dpg.add_input_double(
+                        label="Initial Temp", default_value=1.0,
+                        min_value=0.001, min_clamped=True, step=0,
+                        format="%.3f", width=120,
+                    )
+                    self._tooltip(
+                        self._temp_fixed,
+                        "The temperature the run starts at, in score points: "
+                        "a step this much worse is accepted about a third of "
+                        "the time at the start.",
+                    )
                 dpg.add_spacer(height=6)
 
                 dpg.add_text("Cooling mode:")
@@ -460,7 +486,10 @@ class PopupsMixin:
             dpg.add_spacer(height=10)
             dpg.add_separator()
             dpg.add_spacer(height=6)
-            self._build_county_rule_group()
+            self.theme.text("County Rule", "heading")
+            self.theme.text(
+                "The Texas House county rule is a rule set now: Rules > Texas "
+                "House county rule.", "muted", wrap=430)
 
             dpg.add_spacer(height=10)
             dpg.add_separator()
