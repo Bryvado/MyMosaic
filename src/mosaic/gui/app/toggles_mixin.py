@@ -19,6 +19,14 @@ class TogglesMixin:
         dpg.configure_item("guided_controls", show=guided)
         dpg.configure_item("static_controls", show=not guided)
 
+    # Initial temperature: a factor of the starting score, or a fixed value.
+    _TEMP_MODES = ("Factor x score", "Fixed")
+
+    def _on_temp_mode(self, *_args):
+        fixed = dpg.get_value(self._temp_mode) == self._TEMP_MODES[1]
+        dpg.configure_item("temp_factor_controls", show=not fixed)
+        dpg.configure_item("temp_fixed_controls", show=fixed)
+
     def _on_launch_watch_toggle(self):
         dpg.configure_item("launch_watch_controls",
                            show=dpg.get_value(self._launch_watch_enabled))
@@ -39,6 +47,7 @@ class TogglesMixin:
     _on_pp_toggle = _score_changed
     _on_reock_toggle = _score_changed
     _on_tp_toggle = _score_changed
+    _on_wass_toggle = _score_changed
     _on_representation_toggle = _score_changed
     _on_minority_cohesion_toggle = _score_changed
     _on_community_congruence_toggle = _score_changed
@@ -157,6 +166,9 @@ class TogglesMixin:
 
     def _on_panel_tp_toggle(self):
         dpg.configure_item("panel_tp", show=dpg.get_value(self._panel_tp_item))
+
+    def _on_panel_wass_toggle(self):
+        dpg.configure_item("panel_wass", show=dpg.get_value(self._panel_wass_item))
 
     def _on_panel_representation_toggle(self):
         dpg.configure_item("panel_representation",

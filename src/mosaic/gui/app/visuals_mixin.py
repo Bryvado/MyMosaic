@@ -269,7 +269,8 @@ class VisualsMixin:
     # ── What the map has ─────────────────────────────────────────────────────
 
     def _visual_has(self) -> dict:
-        has = {"batch": getattr(self, "_ens_writer", None) is not None}
+        has = {"batch": getattr(self, "_ens_writer", None) is not None,
+               "rule_set": getattr(self, "_rules_active", "none") != "none"}
         runner = self.runner
         if runner is not None and runner.gdf is not None:
             has["elections"] = bool(runner.election_arrays)

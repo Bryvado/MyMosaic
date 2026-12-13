@@ -158,7 +158,9 @@ class ScoresMixin:
         across a 500px column, which made small changes hard.
         """
         names = {"_w_county_excess": "Excess splits",
-                 "_w_county_unified": "Whole counties"}
+                 "_w_county_unified": "Whole counties",
+                 "_w_wasserman_splits": "Excess splits",
+                 "_w_wasserman_shortfall": "Rule 3 shortfall"}
         for attr in weights:
             with dpg.group(horizontal=True):
                 self.theme.text(names.get(attr, "Weight"), "subheading")
@@ -236,13 +238,6 @@ class ScoresMixin:
                 self.theme.text("Seats", "subheading")
                 self._hinge_threshold = dpg.add_slider_int(
                     default_value=8, min_value=1, max_value=14, width=168)
-        elif extras == "county_splits":
-            # Replaces both components; each keeps its own weight above.
-            with dpg.group(horizontal=True):
-                self._cs_wasserman = dpg.add_checkbox(
-                    label="Wasserman county rule", default_value=False,
-                    callback=self._on_score_edit)
-                self._hint(self._cs_wasserman, "wasserman")
         elif extras == "county_bias":
             # A move bias, not a score: it has no weight and is not in the
             # objective. It pairs with County Congruence, as the score's own

@@ -137,6 +137,13 @@ _TERMS: tuple[tuple[str, str, str, object], ...] = (
     # Appended, not grouped with the shape scores: positions are addressed.
     ("total_perimeter", "Total Perimeter", "weight_total_perimeter",
      lambda ps, cfg: ps.total_perimeter_penalty),
+    # Wasserman rules: appended, like every term after the first twenty-two,
+    # because the order is addressed by position.
+    ("wasserman_splits", "Wasserman: Excess Splits", "weight_wasserman_splits",
+     lambda ps, cfg: ps.wasserman_splits_score),
+    ("wasserman_shortfall", "Wasserman: Whole Districts",
+     "weight_wasserman_shortfall",
+     lambda ps, cfg: ps.wasserman_shortfall_score),
 )
 
 # Every term key, in the fixed order. Nothing a run records may depend on
@@ -171,6 +178,8 @@ TERM_SHORT: dict[str, str] = {
     "minority_cohesion": "Severance",
     "community_congruence": "Dispersion",
     "total_perimeter": "Perimeter",
+    "wasserman_splits": "W splits",
+    "wasserman_shortfall": "W whole",
 }
 # key -> the ScoreConfig field that switches the term on.
 TERM_WEIGHT_FIELD: dict[str, str] = {key: field

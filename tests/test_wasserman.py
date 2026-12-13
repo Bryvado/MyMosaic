@@ -48,16 +48,29 @@ def test_counts_with_precomputed_requirements():
 
 def test_score_plan_units_and_separate_weights():
     data = precompute_county_data(COUNTIES, POPS, IDEAL, 0.05)
-    cfg = ScoreConfig(weight_cut_edges=0.0, weight_county_excess=1.0,
-                      weight_county_unified=3.0, county_wasserman=True)
+    cfg = ScoreConfig(weight_cut_edges=0.0, weight_wasserman_splits=1.0,
+                      weight_wasserman_shortfall=3.0)
     ps = score_plan(np.empty(0, dtype=np.int64), cfg, assignment=PLAN_A,
                     county_ids=COUNTIES, populations=POPS, ideal_pop=IDEAL,
                     tolerance=0.05, county_data=data, n_districts=K)
-    assert ps.county_excess_score == 10.0
-    assert ps.county_unified_score == 20.0
+    assert ps.wasserman_splits_score == 10.0
+    assert ps.wasserman_shortfall_score == 20.0
+    # Its own score: Classic Splitting is not touched.
+    assert ps.county_excess_score == 0.0 and ps.county_unified_score == 0.0
     assert ps.total == pytest.approx(1.0 * 10.0 + 3.0 * 20.0)
     assert (ps.county_total_splits, ps.county_split_cap,
             ps.county_whole_shortfall) == (3, 2, 2)
+
+
+def test_both_scores_together_add_up():
+    data = precompute_county_data(COUNTIES, POPS, IDEAL, 0.05)
+    cfg = ScoreConfig(weight_cut_edges=0.0, weight_county_excess=1.0,
+                      weight_wasserman_splits=2.0)
+    ps = score_plan(np.empty(0, dtype=np.int64), cfg, assignment=PLAN_A,
+                    county_ids=COUNTIES, populations=POPS, ideal_pop=IDEAL,
+                    tolerance=0.05, county_data=data, n_districts=K)
+    assert ps.county_excess_splits == 2           # Classic, as before
+    assert ps.total == pytest.approx(1.0 * 20.0 + 2.0 * 10.0)
 
 
 def test_off_keeps_classic_splitting():

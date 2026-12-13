@@ -511,6 +511,19 @@ def brute_force_violations(assignment, county_ids, populations,
 
 # ── Phases ───────────────────────────────────────────────────────────────────
 
+def ramp_weight(start: float, factor: float, frac: float) -> float:
+    """The Ramp's weight curve: ``start`` grown geometrically to
+    ``start * factor`` as ``frac`` goes from 0 to 1.
+
+    Geometric rather than linear so each stretch of the ramp multiplies the
+    weight by the same amount, which is what applying a rule delicately
+    means: the search feels the same squeeze at the start of the ramp as at
+    its end. The Wasserman rule set's ramp uses the same curve.
+    """
+    frac = min(1.0, max(0.0, frac))
+    return start * factor ** frac
+
+
 class RuleSchedule:
     """The rule's phase, weight and ratchet through one run.
 
@@ -574,7 +587,7 @@ class RuleSchedule:
             return left
         span = max(1, self.lock_iter - self.ramp_iter)
         frac = min(1.0, max(0.0, (iteration - self.ramp_iter) / span))
-        self.weight = self.weight_start * self.weight_factor ** frac
+        self.weight = ramp_weight(self.weight_start, self.weight_factor, frac)
         # Whole violations: 3, then 2, then 1 for a third of the ramp each,
         # and 0 only as it ends.
         self.slack = int(math.ceil(RAMP_SLACK * (1.0 - frac) - 1e-9))

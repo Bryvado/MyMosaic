@@ -101,10 +101,10 @@ _FEEDS = (
 _PANEL_SERIES = {
     "panel_county_splits": ("county_splits_score_history",
                             "county_excess_splits_history",
-                            "county_unified_districts_history",
-                            "county_total_splits_history",
-                            "county_split_cap_history",
-                            "county_whole_shortfall_history"),
+                            "county_unified_districts_history"),
+    "panel_wass": ("county_total_splits_history",
+                   "county_split_cap_history",
+                   "county_whole_shortfall_history"),
     "panel_mm": ("mm_history",),
     "panel_eg": ("eg_history",),
     "panel_pb": ("partisan_bias_history",),
@@ -646,6 +646,7 @@ class UpdatesMixin:
         self._sync_run_locked_controls()
         self._tick_live_reweight()
         self._tick_calibration()
+        self._tick_rules()
         self._sync_goals_panel()
         self._sync_calibration_row()
         self._sync_ensemble_controls()
@@ -850,14 +851,17 @@ class UpdatesMixin:
         cs_on = dpg.get_value(self._cs_enabled)
         with self._guard("panel_county_splits"):
             if self._panel_live("panel_county_splits"):
-                wass = bool(dpg.get_value(self._cs_wasserman))
-                dpg.configure_item("cs_charts_grp", show=cs_on and not wass)
-                dpg.configure_item("cs_wass_grp", show=cs_on and wass)
+                dpg.configure_item("cs_charts_grp", show=cs_on)
                 self._set_chart_inactive("cs_inactive_lbl", not cs_on)
-                if cs_on and not wass:
+                if cs_on:
                     _render_county_counts("cs_excess_series", "cs_clean_series", "cs_clean_max",
                                           "cs_excess_x", "cs_excess_y")
-                elif cs_on:
+        wass_on = dpg.get_value(self._wass_enabled)
+        with self._guard("panel_wass"):
+            if self._panel_live("panel_wass"):
+                dpg.configure_item("cs_wass_grp", show=wass_on)
+                self._set_chart_inactive("wass_inactive_lbl", not wass_on)
+                if wass_on:
                     for buf, series in ((self._buf_cs_total, "cs_wass_total_series"),
                                         (self._buf_cs_short, "cs_wass_short_series"),
                                         (self._buf_cs_cap, "cs_wass_cap_series")):
@@ -1300,6 +1304,10 @@ class UpdatesMixin:
         with self._guard("county_rule"):
             self._update_county_rule()
 
+        # The active rule set's compliance card (and its File menu item)
+        with self._guard("compliance"):
+            self._update_compliance()
+
         # Excess Splits view, on District Info's schedule
         with self._guard("excess_splits"):
             self._update_excess_view()
@@ -1552,6 +1560,7 @@ class UpdatesMixin:
             "_alignment_enabled": self.runner.alignment_data is not None,
             "_tp_enabled": getattr(self.runner, "perimeter_data", None) is not None,
             "_cs_enabled": has_place,
+            "_wass_enabled": has_place,
             "_hsplit_enabled": has_place,
             "_county_bias_enabled": has_place,
             "_mm_enabled": has_elections,

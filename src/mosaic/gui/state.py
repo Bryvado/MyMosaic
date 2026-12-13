@@ -10,6 +10,7 @@ import numpy as np
 from mosaic.county_rule import CountyRuleConfig
 from mosaic.history import RunHistory
 from mosaic.recom.annealing import AnnealingConfig
+from mosaic.rules import RuleSetRun
 from mosaic.scoring.score import ScoreConfig
 
 
@@ -97,6 +98,30 @@ class SharedState:
     best_rule_V: Optional[int] = None
     # {phase: {"V": ..., "iteration": ...}} at the end of each phase.
     rule_report: dict = field(default_factory=dict)
+
+    # Rule set (mosaic.rules): what the active rule set asks of a run, set by
+    # the interface before a run. None means no rule set is active, and then
+    # a run does nothing differently.
+    rule_set: Optional[RuleSetRun] = None
+    # Its live readout. ``compliance`` is the current plan's report
+    # (mosaic.rules.compliance.ComplianceReport). ``carved_districts`` lists
+    # the (district, county) pairs the compliant start carved inside
+    # counties, and ``carve_skipped`` the counties it could not. The best
+    # compliant plan is the best plan that passes every rule, kept apart from
+    # the best-scoring plan; its value is a perimeter (Wasserman) or a score
+    # (House).
+    compliance: object = None
+    carved_districts: tuple = ()
+    carve_skipped: tuple = ()
+    best_compliant_assignment: Optional[np.ndarray] = None
+    best_compliant_iteration: int = 0
+    best_compliant_value: Optional[float] = None
+    best_compliant_report: object = None
+    # The best compliant plan's own score, breakdown and cut edges under the
+    # weights in force, so reverting to it shows its numbers.
+    best_compliant_score: float = 0.0
+    best_compliant_breakdown: dict = field(default_factory=dict)
+    best_compliant_cut_edges: int = 0
 
     # Run progress
     current_iteration: int = 0
@@ -266,6 +291,16 @@ class SharedState:
             self.rule_rejects = 0
             self.best_rule_V = None
             self.rule_report = {}
+            self.compliance = None
+            self.carved_districts = ()
+            self.carve_skipped = ()
+            self.best_compliant_assignment = None
+            self.best_compliant_iteration = 0
+            self.best_compliant_value = None
+            self.best_compliant_report = None
+            self.best_compliant_score = 0.0
+            self.best_compliant_breakdown = {}
+            self.best_compliant_cut_edges = 0
             self.initial_assignment = None
             self.run_locked_districts = ()
             self.district_label_map = None

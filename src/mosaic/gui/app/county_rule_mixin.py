@@ -1,6 +1,6 @@
-"""Texas House county rule: its controls in Annealing Settings, the status
-line under the run's readouts, the County Rule Status window and the County
-Rule view.
+"""Texas House county rule: its controls (in the Rules menu's Texas House
+county rule dialog), the status line under the run's readouts, the County
+Rule Status window and the County Rule view.
 
 The counting and the phases live in ``mosaic.county_rule`` (with the rule's
 legal basis); this is the half that knows the widgets. Everything here reads
@@ -56,22 +56,20 @@ class CountyRuleMixin:
         self._rule_reach_items: list = []   # (county, r, F) it lists
 
     def _build_county_rule_group(self) -> None:
-        """The option's block in Annealing Settings."""
-        self.theme.text("County Rule", "heading")
+        """The rule's controls, in the Texas House county rule dialog.
+
+        The rule is on exactly when its rule set is active: Apply in the
+        dialog turns it on and Rules > Clear rule set turns it off. The
+        checkbox that holds that state stays out of sight, because presets,
+        the configuration history and the run all read it.
+        """
         self._rule_enabled = dpg.add_checkbox(
             label="Texas House county rule", default_value=False,
-            callback=self._on_county_rule_toggle,
-        )
-        self._tooltip(
-            self._rule_enabled,
-            "Phase in a county-line constraint: a small county stays in one "
-            "district, and a large county holds whole districts with at most "
-            "one district crossing its line. Counted as violations (V); see "
-            "Views > County Rule. Needs a County column.",
+            callback=self._on_county_rule_toggle, show=False,
         )
         self._rule_needs_county = self.theme.text(
             "Needs a County column.", "muted", show=False)
-        with dpg.group(tag="county_rule_controls", show=False):
+        with dpg.group(tag="county_rule_controls"):
             self.theme.text(
                 "Free until Ramp start, where violations cost a little. "
                 "During Ramp the cost grows and the count may not rise far "
@@ -234,7 +232,9 @@ class CountyRuleMixin:
 
     def _on_county_rule_toggle(self, *_args) -> None:
         on = bool(dpg.get_value(self._rule_enabled))
-        dpg.configure_item("county_rule_controls", show=on)
+        # The rule set is active exactly when the rule is on (a preset or a
+        # restored configuration may turn it on).
+        self._sync_house_rule_set(on)
         # The status window comes and goes with the option.
         dpg.configure_item(self._panel_rule_status_item, enabled=on)
         dpg.set_value(self._panel_rule_status_item, on)

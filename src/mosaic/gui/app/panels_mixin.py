@@ -48,9 +48,18 @@ class PanelsMixin:
                         dpg.add_line_series([], [], label="1cd ceiling", tag="cs_clean_max",
                                             segments=True)
             self._style_county_lines("cs_clean_series", "cs_clean_max", "cs_excess_series")
-            # Wasserman county rule: total splits against the k - 1 cap, and
-            # the whole-district shortfall. Shown instead of the group above.
-            with dpg.group(tag="cs_wass_grp", show=False):
+            self.theme.track(dpg.add_text("Turn on this score to chart it.",
+                                          tag="cs_inactive_lbl", show=False), "muted")
+
+    def _build_wass_panel(self):
+        """Wasserman rules: total splits against the k - 1 cap (rule 4), and
+        the rule 3 whole-district shortfall."""
+        with dpg.window(
+            label="Wasserman Rules", tag="panel_wass",
+            show=False, width=252, height=336, pos=[_LEFT_W + 80, 80],
+            on_close=lambda: dpg.set_value(self._panel_wass_item, False),
+        ):
+            with dpg.group(tag="cs_wass_grp"):
                 with dpg.plot(height=-1, width=-1, no_menus=True):
                     dpg.add_plot_legend()
                     dpg.add_plot_axis(dpg.mvXAxis, label="Iteration", tag="cs_wass_x")
@@ -64,7 +73,8 @@ class PanelsMixin:
             self._style_county_lines("cs_wass_short_series", "cs_wass_cap_series",
                                      "cs_wass_total_series")
             self.theme.track(dpg.add_text("Turn on this score to chart it.",
-                                          tag="cs_inactive_lbl", show=False), "muted")
+                                          tag="wass_inactive_lbl", show=False),
+                             "muted")
 
     def _style_county_lines(self, count_series, ceiling_series, excess_series):
         for series, color in ((excess_series, (230, 145, 55, 255)),

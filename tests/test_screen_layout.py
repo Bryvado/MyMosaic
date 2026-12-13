@@ -29,9 +29,9 @@ HINGE = ""          # the one row with no preset section
 
 # ── Shape ────────────────────────────────────────────────────────────────────
 
-def test_the_list_holds_twenty_one_scores():
-    assert len(_SCORE_ROWS) == 21
-    assert len({r[0] for r in _SCORE_ROWS}) == 21
+def test_the_list_holds_twenty_two_scores():
+    assert len(_SCORE_ROWS) == 22
+    assert len({r[0] for r in _SCORE_ROWS}) == 22
 
 
 def test_every_score_names_a_real_preset_section():
@@ -68,7 +68,7 @@ def test_the_groups_are_the_three_the_design_shows():
                              "Demographics")
     sizes = [sum(1 for r in _SCORE_ROWS if r[3] == i)
              for i in range(len(_SCORE_GROUPS))]
-    assert sizes == [9, 9, 3]
+    assert sizes == [10, 9, 3]
 
 
 def test_rows_are_in_group_order():
@@ -133,7 +133,7 @@ def test_wording_is_sentence_case_after_the_first_word():
 
 def test_the_place_unit_only_appears_where_the_column_decides_it():
     unit_rows = [r[1] for r in _SCORE_ROWS if "{unit}" in r[2]]
-    assert unit_rows == ["County Congruence"]
+    assert unit_rows == ["County Congruence", "Wasserman rules"]
     assert "{unit}" in _SCORE_NEED_PHRASE["county"]
 
 

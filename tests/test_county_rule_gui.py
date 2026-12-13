@@ -1,6 +1,6 @@
-"""Texas House county rule through the interface: the Annealing Settings
-block, presets and the configuration snapshot, the status line and the County
-Rule view. Drives the real window (the shared `app` fixture)."""
+"""Texas House county rule through the interface: its controls in the Rules
+menu's dialog, presets and the configuration snapshot, the status line and
+the County Rule view. Drives the real window (the shared `app` fixture)."""
 
 from __future__ import annotations
 
@@ -43,9 +43,24 @@ def loaded(app):
     return app
 
 
-def test_off_by_default_and_the_controls_fold_away(app):
+def _inside(item, root) -> bool:
+    while item:
+        if item == dpg.get_alias_id(root) or item == root:
+            return True
+        item = dpg.get_item_parent(item)
+    return False
+
+
+def test_off_by_default_and_the_controls_live_in_the_rules_dialog(app):
     assert dpg.get_value(app._rule_enabled) is False
-    assert not dpg.is_item_shown("county_rule_controls")
+    assert app._rules_active == "none"
+    # Moved from Annealing Settings to Rules > Texas House county rule, where
+    # Apply and Clear rule set drive the switch: its checkbox is out of sight.
+    controls = dpg.get_alias_id("county_rule_controls")
+    assert _inside(controls, "popup_rules_house")
+    assert not _inside(controls, "popup_opt")
+    assert dpg.is_item_shown("county_rule_controls")
+    assert not dpg.is_item_shown(app._rule_enabled)
     assert dpg.get_value(app._rule_ramp) == 30
     assert dpg.get_value(app._rule_lock) == 70
     assert dpg.get_value(app._rule_weight_start) == 0.0
@@ -83,7 +98,9 @@ def test_the_option_reaches_the_run_presets_and_snapshots(loaded):
     try:
         app._apply_preset(preset)
         assert dpg.get_value(app._rule_enabled) is True
-        assert dpg.is_item_shown("county_rule_controls")
+        # A preset with the rule on makes its rule set the active one.
+        assert app._rules_active == "house"
+        assert app._preset_from_widgets()["rule_set"]["active"] == "house"
         assert app._preset_from_widgets()["county_rule"] == preset["county_rule"]
         assert (app._snapshot_config()["preset"]["county_rule"]
                 == preset["county_rule"])
@@ -105,9 +122,10 @@ def test_the_option_reaches_the_run_presets_and_snapshots(loaded):
         assert dpg.get_item_configuration(app._rule_enabled)["enabled"]
     finally:
         app._apply_preset(default_preset())
-        assert not dpg.is_item_shown("county_rule_controls")
+        assert app._rules_active == "none"
         assert app._capture_run_settings()
         assert app.state.county_rule == CR.CountyRuleConfig()
+        assert app.state.rule_set is None
 
 
 def test_the_status_line_shows_phase_v_and_cap(app):

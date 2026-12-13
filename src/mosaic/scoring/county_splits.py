@@ -14,13 +14,14 @@ them independently:
       max_unified       = sum_c floor(county_pop[c] / min_district_pop)
       unified_districts = districts whose precincts all live in one county
 
-Wasserman county rule (``wasserman=True``) replaces both terms:
+The Wasserman rules are a score of their own (``wasserman_counts``), with
+two terms of the same scale:
 
-  excess_score  = SCORE_SCALE * max(0, sum_c (touches[c] - 1) - (k - 1))
+  splits_score    = SCORE_SCALE * max(0, sum_c (touches[c] - 1) - (k - 1))
       touches[c] = districts holding any population from county c; k - 1 is
       the number of splits a k-district plan cannot avoid in the worst case.
 
-  unified_score = SCORE_SCALE * sum_c max(0, required[c] - whole[c])
+  shortfall_score = SCORE_SCALE * sum_c max(0, required[c] - whole[c])
       required[c] = floor(county_pop[c] / ideal_pop)
       whole[c]    = districts lying entirely inside c (every precinct in c)
 
@@ -34,6 +35,9 @@ import numpy as np
 from numba import njit
 
 _SCORE_SCALE = 10.0
+# Wasserman rules use the same scale: 10 per split over the k - 1 cap and
+# 10 per whole district a county is short of floor(P_c / I).
+WASSERMAN_SCALE = _SCORE_SCALE
 
 
 @njit(cache=True)
@@ -123,7 +127,6 @@ def score_county_splits(
     n_districts: int,
     county_data=None,
     co_di_pop=None,
-    wasserman: bool = False,
 ) -> tuple[float, float, int, int]:
     """
     Args:
@@ -143,19 +146,7 @@ def score_county_splits(
             unified_score     -- SCORE_SCALE * (max_unified - unified_districts)
             excess_splits     -- raw integer count of over-allowance splits
             unified_districts -- raw integer count of single-county districts
-
-        With ``wasserman`` the scores are SCORE_SCALE * excess over the k - 1
-        cap and SCORE_SCALE * whole-district shortfall; the counts are the
-        excess and the number of whole districts. ``wasserman_counts`` gives
-        the full breakdown.
     """
-    if wasserman:
-        _total, _cap, excess, shortfall, n_whole = wasserman_counts(
-            assignment, county_ids, populations, ideal_pop, n_districts,
-            co_di_pop=co_di_pop,
-            required=county_data.required if county_data is not None else None)
-        return (_SCORE_SCALE * float(excess), _SCORE_SCALE * float(shortfall),
-                excess, n_whole)
     if county_data is not None:
         pops_f      = county_data.pops_f
         n_counties  = county_data.n_counties

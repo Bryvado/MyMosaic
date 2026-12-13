@@ -32,7 +32,8 @@ class RunnerMixin:
 
     def _session_workers(self):
         return (self.algorithm_thread, self._data_thread, self._map_load_thread,
-                getattr(self, "_calib_thread", None))
+                getattr(self, "_calib_thread", None),
+                getattr(self, "_rules_thread", None))
 
     def _session_workers_busy(self):
         return (getattr(self, "_saving", False)
@@ -51,6 +52,7 @@ class RunnerMixin:
         if self._session_workers_busy():
             self.state.request_stop()
             self._cancel_calibration()
+            self._cancel_rules_test()
             self._pending_session_action = action
             self.state.update(status_message="Waiting for current work to stop...")
             return True
@@ -177,7 +179,8 @@ class RunnerMixin:
         "_tolerance_ratchet_mode", "_iterations", "_seed",
         "_n3_pct", "_flip_enabled", "_flip_midpoint", "_fast_trees",
         "_county_bias_enabled", "_county_bias",
-        "_ann_enabled", "_temp_factor", "_cool_mode", "_guide_frac",
+        "_ann_enabled", "_temp_mode", "_temp_factor", "_temp_fixed",
+        "_cool_mode", "_guide_frac",
         "_target_temp", "_cooling_rate", "_launch_watch_enabled",
         "_launch_watch_iter",
         "_reanchor_mode", "_reanchor_gamma", "_reanchor_clamp",
@@ -275,6 +278,7 @@ class RunnerMixin:
         widgets stay the single source of truth either way.
         """
         cs_on      = dpg.get_value(self._cs_enabled)
+        wass_on    = dpg.get_value(self._wass_enabled)
         mm_on      = dpg.get_value(self._mm_enabled)
         eg_on      = dpg.get_value(self._eg_enabled)
         pb_on      = dpg.get_value(self._pb_enabled)
@@ -327,7 +331,10 @@ class RunnerMixin:
             weight_cut_edges=w_cut,
             weight_county_excess=w_cs_excess,
             weight_county_unified=w_cs_unified,
-            county_wasserman=bool(dpg.get_value(self._cs_wasserman)),
+            weight_wasserman_splits=(dpg.get_value(self._w_wasserman_splits)
+                                     if wass_on else 0.0),
+            weight_wasserman_shortfall=(dpg.get_value(self._w_wasserman_shortfall)
+                                        if wass_on else 0.0),
             weight_holistic_splitting=w_hsplit,
             holistic_splitting_unclipped=dpg.get_value(self._hsplit_unclipped),
             weight_polsby_popper=w_pp,
@@ -460,9 +467,12 @@ class RunnerMixin:
         _tol = dpg.get_value(self._tolerance) / 100.0
 
         guided = dpg.get_value(self._cool_mode) == "Guided (recommended)"
+        fixed = dpg.get_value(self._temp_mode) == self._TEMP_MODES[1]
         ann_cfg = AnnealingConfig(
             enabled=dpg.get_value(self._ann_enabled),
-            initial_temp_factor=dpg.get_value(self._temp_factor),
+            temp_mode="NOMINAL" if fixed else "PROPORTIONAL",
+            initial_temp_factor=(float(dpg.get_value(self._temp_fixed)) if fixed
+                                 else dpg.get_value(self._temp_factor)),
             cooling_mode="GUIDED" if guided else "STATIC",
             guide_fraction=dpg.get_value(self._guide_frac),
             target_temp=dpg.get_value(self._target_temp),
@@ -499,6 +509,7 @@ class RunnerMixin:
             reanchor_clamp=dpg.get_value(self._reanchor_clamp),
             reanchor_damping=dpg.get_value(self._reanchor_damping),
             county_rule=self._county_rule_config(),
+            rule_set=self._rule_set_run(),
         )
         return True
 
