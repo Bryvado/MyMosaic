@@ -18,8 +18,15 @@ Least perimeter (Wasserman):
   probe measured. 5x reads as Dominant; the county rule is then effectively
   lexicographic. The ramp grows that weight from 20% to 100% over the first
   40% of the run so early search is not frozen.
+* Rule 5 (sub-units, with a sub-unit column loaded): its own weight, a third
+  of the county terms' (``RULE5_SHARE``), so with the same lexicographic
+  scaling one unit of sub-unit excess costs a third of a county violation:
+  counties come before cities when the two conflict, as the rules' order
+  says. Adjustable.
 * County-Edge Bias B = clamp(2 / cross_share, 2, 10), from the share of real
-  unit edges that cross a county line.
+  unit edges that cross a county line. The Sub-unit-edge bias is worked out
+  the same way from the share that cross a sub-unit line, and kept at or
+  below the county bias.
 * Iterations: 100 * sqrt(units * districts), rounded, within 5,000 and the
   run's limit. The boundary of k districts over n units is about
   4 * sqrt(n * k) units long; the late run polishes it unit by unit.
@@ -48,6 +55,7 @@ STAGED_REACH = 0.70
 RAMP_START_SHARE = 0.20
 RAMP_END = 0.40
 BIAS_MIN, BIAS_MAX = 2, 10
+RULE5_SHARE = 1.0 / 3.0              # rule 5 weight / the county terms'
 ITER_MIN, ITER_MAX = 5_000, 1_000_000
 
 
@@ -119,6 +127,20 @@ def county_bias(cross_share: float) -> int:
     return int(round(min(BIAS_MAX, max(BIAS_MIN, 2.0 / cross_share))))
 
 
+def subunit_weight(weight_wasserman: float, share: float = RULE5_SHARE) -> float:
+    """Rule 5's weight: ``share`` of the county terms' weight, to two
+    decimals (its slider is a float), and never 0 while theirs is not."""
+    if weight_wasserman <= 0 or share <= 0:
+        return 0.0
+    return max(0.01, round(float(weight_wasserman) * float(share), 2))
+
+
+def subunit_bias(cross_share: float, county: float) -> int:
+    """Sub-unit-edge bias: clamp(2 / share, 2, 10) like the county one,
+    kept at or below the County-Edge Bias."""
+    return int(max(1, min(county_bias(cross_share), int(county))))
+
+
 def iterations(n_units: int, num_districts: int) -> int:
     """100 * sqrt(units * districts), two significant figures, clamped."""
     raw = 100.0 * math.sqrt(max(1, n_units) * max(1, num_districts))
@@ -128,13 +150,15 @@ def iterations(n_units: int, num_districts: int) -> int:
 
 
 def initial_temperature(test: GeographyTest | None, w_tp: float,
-                        w_wass: float, start_share: float = 1.0) -> float:
+                        w_wass: float, start_share: float = 1.0,
+                        w_sub: float = 0.0) -> float:
     """Median |change in the total| over the probe, at the starting weights.
     Falls back to the perimeter part alone, then to 1."""
     if test is None or test.probe is None or test.probe.n == 0:
         return 1.0
     w_v = float(w_wass) * WASSERMAN_SCALE * float(start_share)
-    med = float(np.median(test.probe.total_deltas(w_tp, w_v)))
+    w_s = float(w_sub) * WASSERMAN_SCALE * float(start_share)
+    med = float(np.median(test.probe.total_deltas(w_tp, w_v, w_s)))
     if med > 0:
         return round(med, 3)
     fallback = w_tp * test.probe.perimeter_median
@@ -157,6 +181,12 @@ class WassermanGuide:
     ramp_end: float = RAMP_END
     weight_popdev: float = 0.0
     county_bias: int = 5
+    # Rule 5, only with a sub-unit column loaded
+    has_subunits: bool = False
+    rule5_share: float = RULE5_SHARE
+    weight_subunits: float = 0.0
+    subunit_bias: int = 1
+    rule5_allowed: int = 0
     iterations: int = 20_000
     initial_temp: float = 1.0
     compliant_start: bool = True
@@ -174,9 +204,13 @@ class WassermanGuide:
         self.p95 = perimeter_scale(test)
         self.weight_wasserman = wasserman_weight(self.dominance, self.weight_tp,
                                                  self.p95)
+        self.weight_subunits = (subunit_weight(self.weight_wasserman,
+                                               self.rule5_share)
+                                if self.has_subunits else 0.0)
         self.initial_temp = initial_temperature(
             test, self.weight_tp, self.weight_wasserman,
-            self.ramp_start_share if self.ramp else 1.0)
+            self.ramp_start_share if self.ramp else 1.0,
+            self.weight_subunits)
 
 
 def suggest_wasserman(test: GeographyTest, *, tolerance: float = 0.001,
@@ -191,6 +225,10 @@ def suggest_wasserman(test: GeographyTest, *, tolerance: float = 0.001,
         weight_popdev=(popdev_weight(POPDEV_STRENGTH_STAGED, ref)
                        if staged else 0.0),
         county_bias=county_bias(test.cross_share),
+        has_subunits=bool(test.n_subunits),
         iterations=iterations(test.n_units, test.num_districts))
+    if guide.has_subunits:
+        guide.subunit_bias = subunit_bias(test.subunit_cross_share,
+                                          guide.county_bias)
     guide.refresh(test)
     return guide

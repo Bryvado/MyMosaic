@@ -52,8 +52,9 @@ class PanelsMixin:
                                           tag="cs_inactive_lbl", show=False), "muted")
 
     def _build_wass_panel(self):
-        """Wasserman rules: total splits against the k - 1 cap (rule 4), and
-        the rule 3 whole-district shortfall."""
+        """Wasserman rules: total splits against the k - 1 cap (rule 4), the
+        rule 3 whole-district shortfall, and with a sub-unit column the rule
+        5 excess."""
         with dpg.window(
             label="Wasserman Rules", tag="panel_wass",
             show=False, width=252, height=336, pos=[_LEFT_W + 80, 80],
@@ -70,6 +71,8 @@ class PanelsMixin:
                                             tag="cs_wass_short_series")
                         dpg.add_line_series([], [], label="Cap (k - 1)",
                                             tag="cs_wass_cap_series", segments=True)
+                        dpg.add_line_series([], [], label="Rule 5 excess",
+                                            tag="cs_wass_sub_series", show=False)
             self._style_county_lines("cs_wass_short_series", "cs_wass_cap_series",
                                      "cs_wass_total_series")
             self.theme.track(dpg.add_text("Turn on this score to chart it.",

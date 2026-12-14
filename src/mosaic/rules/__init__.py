@@ -6,9 +6,10 @@ compliance tracking while a run goes. Two ship:
 
 * ``wasserman`` -- Least perimeter (Wasserman): whole units (rule 1), a hard
   population tolerance (rule 2), floor(P_c / I) whole districts in each county
-  (rule 3), at most k - 1 county splits (rule 4), whole sub-units where a
-  column for them is loaded (rule 5), and among plans that meet all of them
-  the one with the least total perimeter.
+  (rule 3), at most k - 1 county splits (rule 4), no sub-unit (city or
+  town) piece of a county split among more districts than its size needs,
+  when a sub-unit column is loaded in Shapefile Setup (rule 5), and among
+  plans that meet all of them the one with the least total perimeter.
 * ``house`` -- the Texas House county rule (mosaic.county_rule), moved here
   from Annealing Settings.
 
@@ -19,9 +20,7 @@ without a window.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-
-import numpy as np
+from dataclasses import dataclass
 
 WASSERMAN = "wasserman"
 HOUSE = "house"
@@ -76,8 +75,10 @@ class RuleSetRun:
     ramp_start_share: float = 0.2
     ramp_end: float = 0.40
     compliant_start: bool = False
-    subunit_ids: np.ndarray | None = field(default=None, compare=False)
-    subunit_names: tuple = field(default=(), compare=False)
+    # Rule 5: the Sub-unit-edge bias for the run's moves (1 = off), and the
+    # most sub-unit excess a plan may have and still count as compliant.
+    subunit_bias: float = 1.0
+    rule5_allowed: int = 0
 
     @property
     def title(self) -> str:

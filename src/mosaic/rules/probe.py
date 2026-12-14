@@ -5,7 +5,8 @@ From a plan it samples valid proposals with the run's own move mix -- ReCom,
 n=3 ReCom and single-unit flips, in the shares a run would draw them -- and
 accepts none of them. For each it records the change in the Total Perimeter
 penalty (100 = the probe's starting plan) and in county violation units
-(Wasserman: excess splits plus the rule 3 shortfall; House: V). The guided
+(Wasserman: excess splits plus the rule 3 shortfall; House: V), and with a
+sub-unit column the change in rule 5 excess apart from them. The guided
 settings read the 95th percentile of the first to set a county weight that
 outweighs it, and the median of the change in the total to set the starting
 temperature.
@@ -60,8 +61,24 @@ def violation_counter(rule_set: str, county_ids, populations,
     return wasserman
 
 
+def subunit_counter(subunit_ids, populations, num_districts: int,
+                    ideal: float, tolerance: float, county_ids=None):
+    """A function plan -> rule 5 excess, or None without sub-units."""
+    if subunit_ids is None:
+        return None
+    from mosaic.scoring.subunit_splits import build_subunit_data, subunit_counts
+    data = build_subunit_data(subunit_ids, populations, ideal, tolerance,
+                              county_ids=county_ids)
+    if data is None:
+        return None
+    pops = np.asarray(populations, dtype=np.float64)
+    return lambda a: subunit_counts(a, data, num_districts, pops).excess
+
+
 def run_probe(ctx, assignment, populations, num_districts: int,
               tolerance: float, *, violations: Callable[[np.ndarray], int],
+              subunits: Callable[[np.ndarray], int] | None = None,
+              subunit_array=None, subunit_bias: float = 1.0,
               perimeter_data=None, county_ids=None, county_bias: float = 1.0,
               n3_probability: float = 0.25, flip_enabled: bool = True,
               flip_midpoint: float = 0.84, n_samples: int = DEFAULT_SAMPLES,
@@ -79,6 +96,8 @@ def run_probe(ctx, assignment, populations, num_districts: int,
     ideal = float(np.asarray(populations, dtype=np.float64).sum()) / num_districts
     cut_idx = ctx.compute_cut_edges(base)
     v0 = int(violations(base))
+    s0 = int(subunits(base)) if subunits is not None else 0
+    sub_arr = subunit_array if subunit_bias != 1.0 else None
     if perimeter_data is not None:
         ref = cut_length(base, perimeter_data)
     else:
@@ -86,6 +105,7 @@ def run_probe(ctx, assignment, populations, num_districts: int,
     limit = max_attempts if max_attempts is not None else 6 * int(n_samples)
     d_per: list[float] = []
     d_vio: list[float] = []
+    d_sub: list[float] = []
     moves = {"recom2": 0, "recom3": 0, "flip": 0}
     attempts = 0
     state = np.random.get_state()
@@ -102,17 +122,20 @@ def run_probe(ctx, assignment, populations, num_districts: int,
                 kind = "flip"
                 new, valid, _cuts = flip_step_ig(
                     ctx, base, pops, ideal, tolerance, cut_idx,
-                    county_array=county_ids, county_bias=county_bias)
+                    county_array=county_ids, county_bias=county_bias,
+                    subunit_array=sub_arr, subunit_bias=subunit_bias)
             elif n3_probability > 0 and np.random.random() < n3_probability:
                 kind = "recom3"
                 new, valid, _cuts = recom_step_ig_n3(
                     ctx, base, pops, ideal, tolerance, cut_idx,
-                    county_array=county_ids, county_bias=county_bias)
+                    county_array=county_ids, county_bias=county_bias,
+                    subunit_array=sub_arr, subunit_bias=subunit_bias)
             else:
                 kind = "recom2"
                 new, valid, _cuts = recom_step_ig(
                     ctx, base, pops, ideal, tolerance, cut_idx,
-                    county_array=county_ids, county_bias=county_bias)
+                    county_array=county_ids, county_bias=county_bias,
+                    subunit_array=sub_arr, subunit_bias=subunit_bias)
             if not valid:
                 continue
             moves[kind] += 1
@@ -121,13 +144,15 @@ def run_probe(ctx, assignment, populations, num_districts: int,
             else:
                 d_per.append(0.0)
             d_vio.append(float(int(violations(new)) - v0))
+            if subunits is not None:
+                d_sub.append(float(int(subunits(new)) - s0))
             if on_progress is not None and len(d_per) % 50 == 0:
                 on_progress(len(d_per), n_samples)
     finally:
         np.random.set_state(state)
     return ProbeSummary(n=len(d_per), attempts=attempts, start=start,
                         d_perimeter=tuple(d_per), d_violations=tuple(d_vio),
-                        moves=moves)
+                        moves=moves, d_subunits=tuple(d_sub))
 
 
 def summary_text(probe: ProbeSummary | None) -> str:
@@ -147,7 +172,12 @@ def summary_text(probe: ProbeSummary | None) -> str:
             f"{probe.perimeter_p95:.3g}. "
             f"|change| in county violations: median "
             f"{probe.violations_median:.3g}, 95th percentile "
-            f"{probe.violations_p95:.3g}.")
+            f"{probe.violations_p95:.3g}."
+            + (f" |change| in rule 5 excess: median "
+               f"{float(np.median(np.abs(probe.d_subunits))):.3g}, 95th "
+               f"percentile "
+               f"{float(np.percentile(np.abs(probe.d_subunits), 95)):.3g}."
+               if probe.d_subunits else ""))
 
 
 def finite(x: float, default: float) -> float:

@@ -67,6 +67,8 @@ def recom_step_ig(
     cut_edge_indices: np.ndarray | None = None,
     county_array: Optional[np.ndarray] = None,
     county_bias: float = 1.0,
+    subunit_array: Optional[np.ndarray] = None,
+    subunit_bias: float = 1.0,
 ) -> tuple[np.ndarray, bool, np.ndarray]:
     """
     Perform one ReCom step.
@@ -109,6 +111,7 @@ def recom_step_ig(
         populations, ideal_pop, tolerance, max_attempts=100,
         county_array=county_array, county_bias=county_bias,
         _nodes_sorted=True,
+        subunit_array=subunit_array, subunit_bias=subunit_bias,
     )
 
     if subset is None:
@@ -175,6 +178,8 @@ def recom_step_ig_n3(
     county_array: Optional[np.ndarray] = None,
     county_bias: float = 1.0,
     max_attempts_per_stage: int = 20,
+    subunit_array: Optional[np.ndarray] = None,
+    subunit_bias: float = 1.0,
     _stats: dict | None = None,
 ) -> tuple[np.ndarray, bool, np.ndarray]:
     """Perform one n=3 ReCom step: merge three adjacent districts, split into three.
@@ -232,6 +237,7 @@ def recom_step_ig_n3(
         county_array=county_array, county_bias=county_bias,
         out_state=stage1_state,
         _nodes_sorted=True,
+        subunit_array=subunit_array, subunit_bias=subunit_bias,
     )
     if subset_a_new is None:
         # Stage 1 used every attempt it was allowed.
@@ -264,6 +270,7 @@ def recom_step_ig_n3(
             one_sided=False,
             county_array=county_array, county_bias=county_bias,
             _nodes_sorted=True,
+            subunit_array=subunit_array, subunit_bias=subunit_bias,
         )
         if subset_b_new is None:
             # Stage 2's fresh trees used every attempt too.

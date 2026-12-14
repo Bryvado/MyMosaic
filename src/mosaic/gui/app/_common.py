@@ -69,6 +69,7 @@ _PHASE_METRICS: list[tuple[str, str, str]] = [
     ("County Excess Splits", "county_excess_splits_history",      "raw"),
     ("Wasserman Splits",     "county_total_splits_history",       "raw"),
     ("Rule 3 Shortfall",     "county_whole_shortfall_history",    "raw"),
+    ("Rule 5 Excess",        "subunit_excess_history",            "raw"),
     ("Pop Dev max %",        "pop_dev_max_history",               "raw"),
     ("Pop Dev mean %",       "pop_dev_mean_history",              "raw"),
     ("Score (total)",        "score_history",                     "raw"),
@@ -302,8 +303,9 @@ _CONTRIB_BAR_METRICS = [
     ("Polsby-Popper",           (90,  160, 220, 220)),
     ("Reock",                   (60,  190, 200, 220)),
     ("Total Perimeter",         (110, 140, 200, 220)),
-    ("Wasserman: Excess Splits", (205, 150, 95, 220)),
+    ("Wasserman: County Splits", (205, 150, 95, 220)),
     ("Wasserman: Whole Districts", (135, 185, 110, 220)),
+    ("Wasserman: Sub-unit Splits", (175, 130, 175, 220)),
     ("Mean-Median",             (240, 140, 60,  220)),
     ("Efficiency Gap",          (225, 75,  75,  220)),
     ("Partisan Bias",           (235, 110, 110, 220)),
@@ -335,8 +337,9 @@ _CONTRIB_METRIC_SECTION = {
     "Polsby-Popper":           "polsby_popper",
     "Reock":                   "reock",
     "Total Perimeter":         "total_perimeter",
-    "Wasserman: Excess Splits": "wasserman_rules",
+    "Wasserman: County Splits": "wasserman_rules",
     "Wasserman: Whole Districts": "wasserman_rules",
+    "Wasserman: Sub-unit Splits": "wasserman_rules",
     "Mean-Median":             "mean_median",
     "Efficiency Gap":          "efficiency_gap",
     "Partisan Bias":           "partisan_bias",
@@ -403,7 +406,8 @@ _SCORE_ROWS = (
      ("_w_county_excess", "_w_county_unified"), None),
     ("wasserman_rules", "Wasserman rules",
      "Split cap; whole districts in big {unit}", 0,
-     ("_w_wasserman_splits", "_w_wasserman_shortfall"), None),
+     ("_w_wasserman_splits", "_w_wasserman_shortfall",
+      "_w_wasserman_subunits"), None),
     ("pop_deviation", "Population Deviation",
      "Populations closer to the ideal", 0, ("_w_pop_deviation",), None),
     ("alignment", "Plan Continuity",
@@ -452,7 +456,10 @@ _SCORE_DESCRIPTIONS = {
     "wasserman_rules": ("Rule 4: total splits, the sum over counties of "
                         "districts touching minus one, at most districts - 1. "
                         "Rule 3: a county holds floor(county pop / ideal) "
-                        "whole districts. 10 per unit over either."),
+                        "whole districts. 10 per unit over either. Rule 5, "
+                        "with a sub-unit column loaded: each city's part of a "
+                        "county touches no more districts than its size "
+                        "needs, 10 per extra district, weighted apart."),
 }
 
 # What a score's phrase says instead when this map cannot support it. Keyed by

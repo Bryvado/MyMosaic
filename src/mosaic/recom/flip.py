@@ -106,6 +106,8 @@ def flip_step_ig(
     county_bias: float = 1.0,
     max_attempts: int = 100,
     _stats: dict | None = None,
+    subunit_array: np.ndarray | None = None,
+    subunit_bias: float = 1.0,
 ) -> tuple[np.ndarray, bool, np.ndarray]:
     """Propose one single-precinct flip move.
 
@@ -132,6 +134,9 @@ def flip_step_ig(
                      flip pivot. Only used when county_array is provided.
         max_attempts: How many random (cut-edge, direction) picks to try
                       before returning failure. Defaults to 100.
+        subunit_array, subunit_bias: the Sub-unit-edge bias, the same way
+                     for edges whose ends are in different sub-units (a
+                     cut edge crossing both lines is divided by both).
         _stats: Optional dict for the performance log. On return,
                 ``_stats["attempts"]`` is how many picks this call used
                 (0 with no cut edges, ``max_attempts`` on exhaustion).
@@ -156,11 +161,18 @@ def flip_step_ig(
 
     # County-biased cut-edge selection. Build cumulative weights once per call;
     # the attempt loop samples them with a random draw and searchsorted.
-    if county_array is not None and county_bias != 1.0:
+    use_county = county_array is not None and county_bias != 1.0
+    use_sub = subunit_array is not None and subunit_bias != 1.0
+    if use_county or use_sub:
         eu_idx = ctx.edge_u[cut_edge_indices]
         ev_idx = ctx.edge_v[cut_edge_indices]
-        cross_county = county_array[eu_idx] != county_array[ev_idx]
-        weights = np.where(cross_county, 1.0 / county_bias, 1.0)
+        weights = np.ones(len(cut_edge_indices), dtype=np.float64)
+        if use_county:
+            cross_county = county_array[eu_idx] != county_array[ev_idx]
+            weights = np.where(cross_county, 1.0 / county_bias, 1.0)
+        if use_sub:
+            cross_sub = subunit_array[eu_idx] != subunit_array[ev_idx]
+            weights = np.where(cross_sub, weights / subunit_bias, weights)
         cum_weights = np.cumsum(weights)
         total_weight = float(cum_weights[-1])
     else:

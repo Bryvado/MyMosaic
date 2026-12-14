@@ -53,6 +53,7 @@ from mosaic.scoring.population import score_pop_deviation
 from mosaic.scoring.precompute import PPData, build_county_district_matrix
 from mosaic.scoring.reock import ReockData, score_reock
 from mosaic.scoring.representation import representation_from_opportunity
+from mosaic.scoring.subunit_splits import SubunitData, subunit_counts, subunit_score
 from mosaic.scoring.total_perimeter import (
     PerimeterData,
     cut_length_from_indices,
@@ -78,6 +79,10 @@ class ScoreConfig:
     # district a county is short of floor(P_c / I) (rule 3).
     weight_wasserman_splits: float = 0.0
     weight_wasserman_shortfall: float = 0.0
+    # Rule 5: 10 per unit of sub-unit excess, sum over pieces (a sub-unit's
+    # units inside one county) of max(0, districts touched - min_d). Only
+    # counts with a sub-unit column loaded.
+    weight_wasserman_subunits: float = 0.0
     compactness_unclipped: bool = True   # clipped then flat-landing ease-out (gradient)
     weight_pop_deviation: float = 0.0
     pop_deviation_safe_harbor: float = 0.0   # fractional; 0 = no safe harbor
@@ -162,6 +167,11 @@ class PlanScore:
     county_whole_shortfall: int = 0
     wasserman_splits_score: float = 0.0
     wasserman_shortfall_score: float = 0.0
+    # Rule 5: total excess over the pieces' minimum districts, pieces split
+    # beyond their minimum, and the penalty (10 per unit of excess)
+    subunit_excess: int = 0
+    subunit_split_pieces: int = 0
+    wasserman_subunit_score: float = 0.0
     # Total Perimeter: measurement in km (native units on a geographic CRS)
     # and the penalty 100 * interior length / starting plan's
     total_perimeter: float = 0.0
@@ -225,6 +235,8 @@ def score_plan(
     perimeter_data: Optional[PerimeterData] = None,
     perimeter_ref: Optional[float] = None,
     _perimeter_cut: Optional[float] = None,
+    subunit_data: Optional[SubunitData] = None,
+    _subunit_counts: Optional[tuple[int, int]] = None,
     _compactness_scores: tuple[float, float] | None = None,
     _opportunity_prep=None,
 ) -> PlanScore:
@@ -247,6 +259,10 @@ def score_plan(
     perimeter_data enables Total Perimeter; perimeter_ref is the starting
     plan's cut length (penalty 100 there). _perimeter_cut, when given, is the
     cut length an incremental PerimeterCache already holds.
+
+    subunit_data enables the Wasserman rule 5 term (sub-unit splits);
+    _subunit_counts, when given, is the (excess, split pieces) an incremental
+    SubunitCache already holds.
     """
     if real_edge_mask is not None and len(cut_edge_indices):
         cut_edges = int(real_edge_mask[cut_edge_indices].sum())
@@ -259,6 +275,8 @@ def score_plan(
     cs_excess = cs_unified = 0
     cs_total_splits = cs_cap = cs_shortfall = 0
     ws_splits_score = ws_short_score = 0.0
+    su_excess = su_split = 0
+    su_score = 0.0
     tp_km = tp_pen = 0.0
     mm_raw = eg_raw = seats_raw = 0.0
     seats_penalty = 0.0
@@ -319,6 +337,19 @@ def score_plan(
         ws_short_score = WASSERMAN_SCALE * cs_shortfall
         total += config.weight_wasserman_splits * ws_splits_score
         total += config.weight_wasserman_shortfall * ws_short_score
+
+    # Rule 5: sub-unit pieces touching more districts than their size needs.
+    if config.weight_wasserman_subunits and subunit_data is not None \
+            and assignment is not None and n_districts is not None:
+        if _subunit_counts is not None:
+            su_excess, su_split = _subunit_counts
+        else:
+            _su = subunit_counts(assignment, subunit_data, n_districts,
+                                 populations if populations is not None
+                                 else np.ones(len(assignment)))
+            su_excess, su_split = _su.excess, _su.split_pieces
+        su_score = subunit_score(su_excess)
+        total += config.weight_wasserman_subunits * su_score
 
     if config.weight_holistic_splitting and assignment is not None \
             and county_ids is not None and populations is not None \
@@ -629,6 +660,9 @@ def score_plan(
         county_whole_shortfall=cs_shortfall,
         wasserman_splits_score=ws_splits_score,
         wasserman_shortfall_score=ws_short_score,
+        subunit_excess=int(su_excess),
+        subunit_split_pieces=int(su_split),
+        wasserman_subunit_score=su_score,
         total_perimeter=tp_km,
         total_perimeter_penalty=tp_pen,
         polsby_popper=pp_raw,

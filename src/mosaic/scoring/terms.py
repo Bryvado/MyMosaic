@@ -139,11 +139,15 @@ _TERMS: tuple[tuple[str, str, str, object], ...] = (
      lambda ps, cfg: ps.total_perimeter_penalty),
     # Wasserman rules: appended, like every term after the first twenty-two,
     # because the order is addressed by position.
-    ("wasserman_splits", "Wasserman: Excess Splits", "weight_wasserman_splits",
+    ("wasserman_splits", "Wasserman: County Splits", "weight_wasserman_splits",
      lambda ps, cfg: ps.wasserman_splits_score),
     ("wasserman_shortfall", "Wasserman: Whole Districts",
      "weight_wasserman_shortfall",
      lambda ps, cfg: ps.wasserman_shortfall_score),
+    # Rule 5, apart from rule 4: sub-unit pieces over their minimum districts.
+    ("wasserman_subunits", "Wasserman: Sub-unit Splits",
+     "weight_wasserman_subunits",
+     lambda ps, cfg: ps.wasserman_subunit_score),
 )
 
 # Every term key, in the fixed order. Nothing a run records may depend on
@@ -180,6 +184,7 @@ TERM_SHORT: dict[str, str] = {
     "total_perimeter": "Perimeter",
     "wasserman_splits": "W splits",
     "wasserman_shortfall": "W whole",
+    "wasserman_subunits": "W cities",
 }
 # key -> the ScoreConfig field that switches the term on.
 TERM_WEIGHT_FIELD: dict[str, str] = {key: field

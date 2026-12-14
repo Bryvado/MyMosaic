@@ -335,6 +335,13 @@ class RunnerMixin:
                                      if wass_on else 0.0),
             weight_wasserman_shortfall=(dpg.get_value(self._w_wasserman_shortfall)
                                         if wass_on else 0.0),
+            # Rule 5 counts only with a sub-unit column loaded, so a map
+            # without one scores exactly as before.
+            weight_wasserman_subunits=(
+                float(dpg.get_value(self._w_wasserman_subunits))
+                if wass_on and self.runner is not None
+                and getattr(self.runner, "subunit_array", None) is not None
+                else 0.0),
             weight_holistic_splitting=w_hsplit,
             holistic_splitting_unclipped=dpg.get_value(self._hsplit_unclipped),
             weight_polsby_popper=w_pp,

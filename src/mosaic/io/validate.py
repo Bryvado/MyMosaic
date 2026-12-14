@@ -126,6 +126,33 @@ def check_columns(
     return issues
 
 
+def check_subunit_column(inspection: ShapefileInspection, col: str) -> str:
+    """Why ``col`` cannot be the sub-unit column, or "".
+
+    Sub-units (Wasserman rule 5) are named by a string or an integer column.
+    An integer column read with missing values arrives as floats, so whole
+    floats pass; a column with fractional values does not.
+    """
+    if inspection.gdf is None or col not in inspection.gdf.columns:
+        return f"Sub-unit column '{col}' is not present in the shapefile."
+    import numpy as np
+    s = inspection.gdf[col]
+    kind = s.dtype.kind
+    if kind in "iub" or kind in "OSU":
+        return ""
+    if kind == "f":
+        vals = s.to_numpy(dtype=np.float64)
+        vals = vals[np.isfinite(vals)]
+        if len(vals) and not np.all(vals == np.round(vals)):
+            return (f"Sub-unit column '{col}' has fractional values; choose a "
+                    f"string or integer column.")
+        return ""
+    if str(s.dtype) in ("string", "category"):
+        return ""
+    return (f"Sub-unit column '{col}' is {s.dtype}; choose a string or "
+            f"integer column.")
+
+
 MAX_ELECTIONS = 2
 _YEAR_RANGE = (1900, 2200)
 

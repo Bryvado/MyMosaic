@@ -260,6 +260,7 @@ class MosaicApp(*INTERNAL_MIXINS, *_APP_MIXINS):
         self._buf_cs_total  = _SeriesBuffer()   # Wasserman: total splits
         self._buf_cs_cap    = _SeriesBuffer()   # Wasserman: k - 1 cap
         self._buf_cs_short  = _SeriesBuffer()   # Wasserman: whole-district shortfall
+        self._buf_cs_sub    = _SeriesBuffer()   # Wasserman: rule 5 sub-unit excess
         self._buf_hc        = _SeriesBuffer()
         self._buf_hsplit    = _SeriesBuffer()
         self._buf_hprop     = _SeriesBuffer()

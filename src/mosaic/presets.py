@@ -55,9 +55,12 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
     "county_splits": {"enabled": (False, None), "weight_excess": (1, None),
                       "weight_unified": (1, None)},
     # Wasserman rules: excess splits over the k - 1 cap, and the rule 3
-    # whole-district shortfall. Each unit costs 10 at weight 1.
+    # whole-district shortfall. Each unit costs 10 at weight 1. Rule 5
+    # (sub-unit excess) has its own weight, a third of the county terms' by
+    # default; it only counts with a sub-unit column loaded.
     "wasserman_rules": {"enabled": (False, None), "weight_splits": (1, None),
-                        "weight_shortfall": (1, None)},
+                        "weight_shortfall": (1, None),
+                        "weight_subunits": (0.33, None)},
     "holistic_splitting": {"enabled": (False, None), "weight": (25, None),
                            "unclipped": (True, None)},
     "county_bias": {"enabled": (False, None), "multiplier": (5, None)},
@@ -139,6 +142,13 @@ SCHEMA: dict[str, dict[str, tuple[Any, tuple | None]]] = {
                  "dominance": (5.0, None),
                  "compliant_start": (True, None),
                  "iterations": (0, None), "initial_temp": (0.0, None),
+                 # Rule 5: the Sub-unit-edge bias (1 = off) the run's moves
+                 # use, and the rule 5 excess a compliant plan may have.
+                 # The sub-unit column itself is chosen in Shapefile Setup;
+                 # subunit_column is what presets before that carried, and
+                 # is read but no longer used.
+                 "subunit_bias": (1, None),
+                 "rule5_allowed": (0, None),
                  "subunit_column": ("", None),
                  "geography": ("", None)},
 }
@@ -184,6 +194,8 @@ NUMERIC_BOUNDS = {
     ("rule_set", "dominance"): (0.0, math.inf),
     ("rule_set", "iterations"): (0, math.inf),
     ("rule_set", "initial_temp"): (0.0, math.inf),
+    ("rule_set", "subunit_bias"): (1, math.inf),
+    ("rule_set", "rule5_allowed"): (0, math.inf),
 }
 
 
@@ -360,6 +372,7 @@ def to_score_config(preset: dict[str, dict[str, Any]], **overrides: Any) -> Scor
         weight_county_unified=w("county_splits", "weight_unified"),
         weight_wasserman_splits=w("wasserman_rules", "weight_splits"),
         weight_wasserman_shortfall=w("wasserman_rules", "weight_shortfall"),
+        weight_wasserman_subunits=w("wasserman_rules", "weight_subunits"),
         weight_holistic_splitting=w("holistic_splitting"),
         holistic_splitting_unclipped=p["holistic_splitting"]["unclipped"],
         weight_polsby_popper=w("polsby_popper"),
