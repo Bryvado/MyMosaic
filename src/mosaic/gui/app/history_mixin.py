@@ -386,7 +386,9 @@ class HistoryMixin:
     def _columns_named(config_json: dict) -> list[str]:
         """Every column a stored ShapefileConfig names."""
         out = [config_json.get("pop_col"), config_json.get("id_col"),
-               config_json.get("county_col")]
+               config_json.get("county_col"),
+               config_json.get("subunit_col"),
+               config_json.get("subunit_name_col")]
         for pair in config_json.get("elections") or ():
             out.extend(list(pair)[:2])
         for col in (config_json.get("demographics") or {}).values():

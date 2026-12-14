@@ -3,8 +3,9 @@ Shapefile column-picker popup.
 
 Shown after the shapefile is read but before the graph is built.
 The user selects which column is Population, which is the Precinct ID,
-an optional County column, and up to two DEM/GOP election pairs (each with
-a Year, required when there are two).
+an optional County column, optional Sub-units (cities / towns, for
+Wasserman rule 5) with a column naming them, and up to two DEM/GOP election
+pairs (each with a Year, required when there are two).
 """
 
 from __future__ import annotations
@@ -68,6 +69,9 @@ class ShapefileDialog:
         self._id_info: int | str = ""
         self._county_combo: int | str = ""
         self._county_info: int | str = ""
+        self._subunit_combo: int | str = ""
+        self._subunit_info: int | str = ""
+        self._subunit_name_combo: int | str = ""
         # Demographics: group -> combo tag (labels Total/White/Black/Latino/Asian).
         self._demo_combos: dict[str, int | str] = {}
         self._demo_info: int | str = ""
@@ -141,6 +145,30 @@ class ShapefileDialog:
                 "disabled", indent=14,
             )
             self._county_info = self.theme.text("", "dialog_muted", indent=14)
+
+            dpg.add_spacer(height=6)
+            with dpg.group(horizontal=True):
+                self.theme.text("Sub-units (cities/towns):", "secondary")
+                self._subunit_combo = dpg.add_combo(
+                    items=[], default_value="(none)",
+                    width=180,
+                    callback=self._on_subunit_change,
+                )
+            with dpg.group(horizontal=True, indent=14):
+                self.theme.text("Sub-unit name:", "secondary")
+                self._subunit_name_combo = dpg.add_combo(
+                    items=[], default_value="(none)",
+                    width=180,
+                    callback=self._on_subunit_change,
+                )
+            self.theme.text(
+                "  Wasserman rule 5. A string or integer column; \"none\" or "
+                "empty means not in any sub-unit. The name column (place_nm) "
+                "labels them in the Rule compliance card.",
+                "disabled", indent=14, wrap=_W - 60,
+            )
+            self._subunit_info = self.theme.text("", "dialog_muted", indent=14,
+                                                 wrap=_W - 60)
 
             dpg.add_separator()
 
@@ -294,6 +322,14 @@ class ShapefileDialog:
         dpg.configure_item(self._pop_combo, items=cols)
         dpg.configure_item(self._id_combo, items=cols)
         dpg.configure_item(self._county_combo, items=["(none)"] + cols)
+        dpg.configure_item(self._subunit_combo, items=["(none)"] + cols)
+        dpg.configure_item(self._subunit_name_combo, items=["(none)"] + cols)
+        dpg.set_value(self._subunit_combo, "(none)")
+        # The name column is only used with a sub-unit column; place_nm is
+        # the usual name, so it is offered first when the file has it.
+        name_hint = next((c for c in cols if c.lower() == "place_nm"), "(none)")
+        dpg.set_value(self._subunit_name_combo, name_hint)
+        self._on_subunit_change(None, None)
 
         # Apply auto-detected hints
         if inspection.hint_pop_col:
@@ -392,6 +428,30 @@ class ShapefileDialog:
         dpg.set_value(self._county_info,
                       f"  {info.n_unique:,} unique county values found")
         self.theme.retoken(self._county_info, "ok")
+
+    def _on_subunit_change(self, sender, app_data) -> None:
+        if self._inspection is None:
+            return
+        col = dpg.get_value(self._subunit_combo)
+        if not col or col == "(none)":
+            dpg.set_value(self._subunit_info,
+                          "  No sub-units: Wasserman rule 5 is off")
+            self.theme.retoken(self._subunit_info, "dialog_muted")
+            return
+        from mosaic.io.validate import check_subunit_column
+        problem = check_subunit_column(self._inspection, col)
+        if problem:
+            dpg.set_value(self._subunit_info, "  " + problem)
+            self.theme.retoken(self._subunit_info, "error")
+            return
+        gdf = self._inspection.gdf
+        from mosaic.scoring.subunit_splits import parse_subunits
+        ids, _labels = parse_subunits(gdf[col].values)
+        n_sub = int(ids.max()) + 1 if len(ids) and ids.max() >= 0 else 0
+        n_none = int((ids < 0).sum())
+        dpg.set_value(self._subunit_info,
+                      f"  {n_sub:,} sub-units; {n_none:,} units in none")
+        self.theme.retoken(self._subunit_info, "ok" if n_sub else "warning")
 
     # ── Election management ───────────────────────────────────────────────────
 
@@ -592,11 +652,18 @@ class ShapefileDialog:
         id_col  = dpg.get_value(self._id_combo)
         county_val = dpg.get_value(self._county_combo)
         county_col = None if (not county_val or county_val == "(none)") else county_val
+        sub_val = dpg.get_value(self._subunit_combo)
+        subunit_col = None if (not sub_val or sub_val == "(none)") else sub_val
+        name_val = dpg.get_value(self._subunit_name_combo)
+        subunit_name_col = (None if subunit_col is None or not name_val
+                            or name_val == "(none)" else name_val)
 
         return ShapefileConfig(
             pop_col=pop_col,
             id_col=id_col,
             county_col=county_col,
+            subunit_col=subunit_col,
+            subunit_name_col=subunit_name_col,
             elections=self._election_pairs(),
             election_years=self._election_years(),
             demographics=(self._demographics_selection() or None),
@@ -649,6 +716,12 @@ class ShapefileDialog:
         if col_issues:
             self._set_confirm_err(col_issues[0])
             return
+        if config.subunit_col:
+            from mosaic.io.validate import check_subunit_column
+            problem = check_subunit_column(insp, config.subunit_col)
+            if problem:
+                self._set_confirm_err(problem)
+                return
 
         dpg.configure_item("shp_dialog", show=False)
         self._confirm_cb(insp, config)

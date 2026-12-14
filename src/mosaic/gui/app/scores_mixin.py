@@ -27,6 +27,10 @@ from ._common import (
 _CHEVRON_CLOSED = "+"
 _CHEVRON_OPEN = "-"
 _AIM_ITEMS = ("Fair", "D", "R")
+# Weights on a float slider, with the number field's format.
+_FLOAT_WEIGHTS = {"_w_pop_deviation": "%.1f", "_w_wasserman_subunits": "%.2f"}
+# Weights shown only when a sub-unit column is loaded (Wasserman rule 5).
+_HIDDEN_WITHOUT_SUBUNITS = frozenset({"_w_wasserman_subunits"})
 
 
 class ScoresMixin:
@@ -64,6 +68,7 @@ class ScoresMixin:
         """The right-hand column: a heading with the on-count, then the rows."""
         self._score_rows: dict[str, dict] = {}
         self._score_fields: dict[str, int | str] = {}
+        self._subunit_weight_groups: list = []
         self._scores_sig = None
         with self._heading_row("Scores"):
             self._scores_count = self.theme.text(f"0 of {len(_SCORE_ROWS)} on", "muted")
@@ -159,12 +164,17 @@ class ScoresMixin:
         """
         names = {"_w_county_excess": "Excess splits",
                  "_w_county_unified": "Whole counties",
-                 "_w_wasserman_splits": "Excess splits",
-                 "_w_wasserman_shortfall": "Rule 3 shortfall"}
+                 "_w_wasserman_splits": "Rule 4 splits",
+                 "_w_wasserman_shortfall": "Rule 3 shortfall",
+                 "_w_wasserman_subunits": "Rule 5 sub-units"}
         for attr in weights:
-            with dpg.group(horizontal=True):
+            with dpg.group(horizontal=True) as group:
+                if attr in _HIDDEN_WITHOUT_SUBUNITS:
+                    # Rule 5 is shown only with a sub-unit column loaded.
+                    dpg.configure_item(group, show=False)
+                    self._subunit_weight_groups.append(group)
                 self.theme.text(names.get(attr, "Weight"), "subheading")
-                is_float = attr == "_w_pop_deviation"
+                is_float = attr in _FLOAT_WEIGHTS
                 # format="": the number field beside the slider shows the
                 # value, so the slider does not print it a second time.
                 common = dict(width=168, min_value=0, format="",
@@ -179,7 +189,8 @@ class ScoresMixin:
                         default_value=int(default), max_value=100, **common))
                 field = (dpg.add_input_float if is_float else dpg.add_input_int)
                 row_field = field(width=62, step=0, default_value=0,
-                                  **({"format": "%.1f"} if is_float else {}),
+                                  **({"format": _FLOAT_WEIGHTS[attr]}
+                                     if is_float else {}),
                                   callback=self._on_score_field,
                                   user_data=attr)
                 self._score_fields[attr] = row_field
@@ -311,7 +322,7 @@ class ScoresMixin:
         """The number field writes through to its slider, which is the value
         presets and Goals read."""
         slider = getattr(self, attr)
-        if attr == "_w_pop_deviation":
+        if attr in _FLOAT_WEIGHTS:
             value = max(0.0, min(100.0, float(value)))
         else:
             value = max(0, min(100, int(value)))
@@ -333,14 +344,18 @@ class ScoresMixin:
             weight = dpg.get_value(getattr(self, row["weights"][0]))
             state.append((sec, on, usable, weight, self._score_phrase(entry)))
         width = self._phrase_width()
+        subunits = (self.runner is not None
+                    and getattr(self.runner, "subunit_array", None) is not None)
         sig = (tuple(state), self._place_unit, tuple(sorted(have.items())),
-               width)
+               width, subunits)
         if sig == self._scores_sig:
             return
         # Held back until every phrase has been measured and fitted, which
         # needs a font atlas and so cannot happen on the first frame.
         self._scores_sig = sig if dpg.get_text_size("x") is not None else None
 
+        for group in self._subunit_weight_groups:
+            dpg.configure_item(group, show=subunits)
         on_count = 0
         if width != getattr(self, "_phrase_px", None):
             self._phrase_px = width

@@ -52,7 +52,6 @@ _DLG_W, _DLG_H = 720, 640
 _WRAP = _DLG_W - 60
 _LADDER_ITEMS = tuple(name for name, _x in G.LADDER)
 _CUSTOM = "Custom"
-_NONE_COLUMN = "(none)"
 _COMPLIANCE_EVERY = 0.4              # seconds between checks of an idle plan
 _PROBE_SEED = 1                      # the probe's plan and moves are seeded
 _COUNTY_COLS = (("County", 140), ("Population", 92), ("P / I", 58),
@@ -91,7 +90,6 @@ class RulesMixin:
         self._rules_w: dict = {WASSERMAN: {}, HOUSE: {}}
         self._rules_p95 = 1.0                # the shown probe's, for the dialog
         self._rules_test_now = None          # Wasserman test the guide follows
-        self._rules_sub_cache = None         # (column, ids, names)
         self._rules_preset_folder = None     # tests point this elsewhere
         self._rules_last_preset = ""
         self._compliance_ev = None           # (signature, evaluator)
@@ -112,8 +110,10 @@ class RulesMixin:
                 self._tooltip(item, (
                     "Rule 1 whole units; rule 2 a hard population limit; "
                     "rule 3 whole districts in big counties; rule 4 at most "
-                    "k - 1 county splits; rule 5 whole sub-units. Among plans "
-                    "that meet them, the least total perimeter."
+                    "k - 1 county splits; rule 5 no city or town split more "
+                    "than its size needs (with a sub-unit column from "
+                    "Shapefile Setup). Among plans that meet them, the least "
+                    "total perimeter."
                     if key == WASSERMAN else
                     "A small county stays in one district; a large county "
                     "holds whole districts with at most one district crossing "
@@ -301,6 +301,31 @@ class RulesMixin:
                             width=46, callback=cb)
                         dpg.add_text("% of the run")
 
+            with dpg.table_row(show=False) as w["sub_row"]:
+                dpg.add_text("Rule 5 (sub-units)")
+                with dpg.group():
+                    w["sub_col_note"] = self.theme.text("", "muted", wrap=470)
+                    with dpg.group(horizontal=True):
+                        w["sub_weight"] = dpg.add_input_double(
+                            default_value=0.33, min_value=0.0,
+                            min_clamped=True, step=0, format="%.2f",
+                            width=70, user_data="sub_weight",
+                            callback=self._on_rules_number)
+                        self.theme.text("weight on sub-unit excess, its own "
+                                        "term", "muted")
+                    with dpg.group(horizontal=True):
+                        dpg.add_text("compliant at an excess of at most")
+                        w["rule5_allowed"] = dpg.add_input_int(
+                            default_value=0, min_value=0, min_clamped=True,
+                            step=0, width=60, callback=cb)
+                    self._tooltip(w["rule5_allowed"], (
+                        "Rule 5 asks that a city not be split more than "
+                        "necessary, which is a judgement. The best compliant "
+                        "plan may have at most this much excess: districts "
+                        "touching a city's part of a county beyond the "
+                        "fewest its population needs."))
+                    w["sub_note"] = self.theme.text("", "muted", wrap=470)
+
             with dpg.table_row():
                 dpg.add_text("Population Deviation")
                 with dpg.group():
@@ -340,6 +365,23 @@ class RulesMixin:
                         self.theme.text("x on edges inside a county", "muted")
                     w["bias_note"] = self.theme.text("", "muted", wrap=470)
 
+            with dpg.table_row(show=False) as w["sub_bias_row"]:
+                dpg.add_text("Sub-unit-edge bias")
+                with dpg.group():
+                    with dpg.group(horizontal=True):
+                        w["sub_bias"] = dpg.add_input_int(
+                            default_value=1, min_value=1, max_value=20,
+                            min_clamped=True, max_clamped=True, step=0,
+                            width=70, callback=cb)
+                        self.theme.text("x on edges inside a sub-unit",
+                                        "muted")
+                    self._tooltip(w["sub_bias"], (
+                        "Works like County-Edge Bias: an edge crossing a city "
+                        "or town line joins the proposal tree's early pool "
+                        "with probability 1/B and is picked less often for "
+                        "flips. 1 is off."))
+                    w["sub_bias_note"] = self.theme.text("", "muted", wrap=470)
+
             with dpg.table_row():
                 dpg.add_text("Iterations")
                 with dpg.group():
@@ -359,15 +401,6 @@ class RulesMixin:
                             width=90, callback=cb)
                         self.theme.text("fixed, Guided cooling", "muted")
                     w["temp_note"] = self.theme.text("", "muted", wrap=470)
-
-            with dpg.table_row():
-                dpg.add_text("Sub-unit column")
-                with dpg.group(horizontal=True):
-                    w["subunit"] = dpg.add_combo(
-                        [_NONE_COLUMN], default_value=_NONE_COLUMN, width=180,
-                        callback=cb)
-                    self.theme.text("rule 5: whole sub-units, when loaded",
-                                    "muted")
 
         w["compliant"] = dpg.add_checkbox(
             label="Compliant starting plan", default_value=True, callback=cb)
@@ -421,19 +454,27 @@ class RulesMixin:
     def _close_rules_dialog(self, key: str) -> None:
         dpg.configure_item(f"popup_rules_{key}", show=False)
 
-    def _rules_fill_columns(self) -> None:
-        """The sub-unit choices: the loaded map's text columns."""
-        combo = self._rules_w[WASSERMAN].get("subunit")
-        if not combo:
-            return
-        cols = [_NONE_COLUMN]
+    def _rules_has_subunits(self) -> bool:
         r = self.runner
-        if r is not None and r.gdf is not None:
-            cols += [str(c) for c in r.gdf.columns if str(c) != "geometry"]
-        if dpg.get_item_configuration(combo)["items"] != cols:
-            dpg.configure_item(combo, items=cols)
-        if dpg.get_value(combo) not in cols:
-            dpg.set_value(combo, _NONE_COLUMN)
+        return r is not None and getattr(r, "subunit_array", None) is not None
+
+    def _rules_fill_columns(self) -> None:
+        """Rule 5's rows show only with a sub-unit column, which is chosen in
+        Shapefile Setup; the dialog names it."""
+        w = self._rules_w[WASSERMAN]
+        if not w.get("sub_row"):
+            return
+        on = self._rules_has_subunits()
+        for tag in ("sub_row", "sub_bias_row"):
+            dpg.configure_item(w[tag], show=on)
+        cfg = self._loaded_config
+        col = getattr(cfg, "subunit_col", None) if cfg is not None else None
+        name = getattr(cfg, "subunit_name_col", None) if cfg is not None else None
+        n = len(self.runner.subunit_names or []) if on else 0
+        dpg.set_value(w["sub_col_note"], (
+            f"Sub-units: column '{col}', {n:,} sub-units"
+            + (f", named by '{name}'" if name else "")
+            + " (chosen in Shapefile Setup)." if on else ""))
 
     # ── The geography test ───────────────────────────────────────────────────
 
@@ -459,6 +500,9 @@ class RulesMixin:
             mtime = 0
         cfg = self._loaded_config
         cols = (cfg.pop_col, cfg.county_col) if cfg is not None else ()
+        # Sub-units only when chosen, so a map without them keeps its key.
+        if cfg is not None and getattr(cfg, "subunit_col", None):
+            cols = (*cols, cfg.subunit_col, cfg.subunit_name_col)
         extra = (round(self._rules_legal(), 6),) if key == HOUSE else ()
         return (key, path, mtime, int(dpg.get_value(self._num_districts)),
                 round(float(tol), 6), cols, *extra)
@@ -544,6 +588,11 @@ class RulesMixin:
         flips = bool(dpg.get_value(self._flip_enabled))
         flip_mid = dpg.get_value(self._flip_midpoint) / 100.0
         carve = bool(dpg.get_value(self._rules_w[key]["compliant"]))
+        sub_ids = (getattr(r, "subunit_array", None) if key == WASSERMAN
+                   else None)
+        sub_names = list(getattr(r, "subunit_names", None) or [])
+        sub_bias = (float(dpg.get_value(self._rules_w[WASSERMAN]["sub_bias"]))
+                    if sub_ids is not None else 1.0)
         legal = self._rules_legal()
         cancel = self._rules_cancel
         cancel.clear()
@@ -562,7 +611,8 @@ class RulesMixin:
                 test = GEO.geography_test(
                     pops, cids, k, tol, edge_u=ctx.edge_u, edge_v=ctx.edge_v,
                     real_edge_mask=ctx.real_edge_mask, county_names=names,
-                    rule_set=key, near_fit=near_fit, key=digest)
+                    rule_set=key, near_fit=near_fit, key=digest,
+                    subunit_ids=sub_ids, subunit_names=sub_names)
                 results.put(("test", key, digest, test, ""))
                 if probe_block:
                     results.put(("done", key, digest, test, probe_block))
@@ -599,8 +649,12 @@ class RulesMixin:
                         return
                 viol = PR.violation_counter(key, cids, pops, k, test.ideal,
                                             legal)
+                subs = PR.subunit_counter(sub_ids, pops, k, test.ideal, tol,
+                                          county_ids=cids)
                 probe = PR.run_probe(
                     ctx, plan, pops, k, probe_tol, violations=viol,
+                    subunits=subs, subunit_array=sub_ids,
+                    subunit_bias=sub_bias,
                     perimeter_data=perimeter, county_ids=cids,
                     county_bias=bias, n3_probability=n3, flip_enabled=flips,
                     flip_midpoint=flip_mid, seed=_PROBE_SEED,
@@ -648,7 +702,6 @@ class RulesMixin:
         self._cancel_rules_test()
         self._rules_shown.clear()
         self._rules_test_now = None
-        self._rules_sub_cache = None
         self._compliance_ev = None
         self._compliance_idle = None
         self._compliance_sig = None
@@ -776,6 +829,17 @@ class RulesMixin:
         else:
             state = ("No County column is loaded, so rules 3 and 4 have "
                      "nothing to count.")
+        if key == WASSERMAN and test.n_subunits:
+            big = test.big_pieces
+            state += (f"\nRule 5: {test.n_subunits:,} sub-unit(s) in "
+                      f"{test.n_pieces:,} piece(s) (a sub-unit's part of one "
+                      f"county); {len(big)} larger than one district"
+                      + (": " + ", ".join(f"{p.name} (min {p.min_d})"
+                                          for p in big[:8])
+                         + (f" and {len(big) - 8} more" if len(big) > 8 else "")
+                         if big else "")
+                      + f". {test.subunit_cross_share:.1%} of real unit edges "
+                        f"cross a sub-unit line.")
         dpg.set_value(w["statewide"], state)
         dpg.set_value(w["feasibility"], test.feasibility)
         table = f"rules_{key}_table"
@@ -826,6 +890,10 @@ class RulesMixin:
         dpg.set_value(w["ramp_end"], int(round(g.ramp_end * 100)))
         dpg.set_value(w["popdev_weight"], float(g.weight_popdev))
         dpg.set_value(w["bias"], int(g.county_bias))
+        if g.has_subunits:
+            dpg.set_value(w["sub_weight"], float(g.weight_subunits))
+            dpg.set_value(w["sub_bias"], int(g.subunit_bias))
+            dpg.set_value(w["rule5_allowed"], int(g.rule5_allowed))
         dpg.set_value(w["iters"], int(g.iterations))
         dpg.set_value(w["temp"], float(g.initial_temp))
         dpg.set_value(w["compliant"], g.compliant_start)
@@ -860,9 +928,10 @@ class RulesMixin:
         dpg.set_value(w["bias"], int(dpg.get_value(self._county_bias)))
         dpg.set_value(w["iters"], int(dpg.get_value(self._iterations)))
         dpg.set_value(w["temp"], float(dpg.get_value(self._temp_fixed)))
-        sub = s.get("subunit_column") or _NONE_COLUMN
-        items = dpg.get_item_configuration(w["subunit"])["items"]
-        dpg.set_value(w["subunit"], sub if sub in items else _NONE_COLUMN)
+        dpg.set_value(w["sub_weight"],
+                      float(dpg.get_value(self._w_wasserman_subunits)))
+        dpg.set_value(w["sub_bias"], int(s.get("subunit_bias", 1)))
+        dpg.set_value(w["rule5_allowed"], int(s.get("rule5_allowed", 0)))
         self._sync_rules_words()
 
     def _sync_rules_words(self) -> None:
@@ -881,12 +950,17 @@ class RulesMixin:
         if weight:
             dpg.set_value(w["wass_weight"], GU.wasserman_weight(
                 float(dpg.get_value(w["dominance"])), tp, self._rules_p95))
+            if self._rules_has_subunits():
+                dpg.set_value(w["sub_weight"], GU.subunit_weight(
+                    float(dpg.get_value(w["wass_weight"]))))
         if temp:
             start = (dpg.get_value(w["ramp_start"]) / 100.0
                      if dpg.get_value(w["ramp"]) else 1.0)
+            w_sub = (float(dpg.get_value(w["sub_weight"]))
+                     if self._rules_has_subunits() else 0.0)
             dpg.set_value(w["temp"], GU.initial_temperature(
                 self._rules_test_now, tp, float(dpg.get_value(w["wass_weight"])),
-                start))
+                start, w_sub))
 
     def _on_rules_word(self, sender, value, field) -> None:
         if value == _CUSTOM:
@@ -915,6 +989,10 @@ class RulesMixin:
                                   self._rules_p95)
             if np.isfinite(mult):
                 dpg.set_value(w["dominance"], round(mult, 2))
+            if self._rules_has_subunits():
+                dpg.set_value(w["sub_weight"], GU.subunit_weight(float(value)))
+            self._rules_follow(weight=False)
+        elif field == "sub_weight":
             self._rules_follow(weight=False)
         self._sync_rules_words()
         self._rules_refresh_notes(WASSERMAN)
@@ -968,10 +1046,25 @@ class RulesMixin:
                 f"{test.cross_share:.1%} of real unit edges cross a county "
                 f"line; suggested B = clamp(2 / share, 2, 10) = "
                 f"{GU.county_bias(test.cross_share)}."))
+            if test.n_subunits:
+                dpg.set_value(w["sub_bias_note"], (
+                    f"{test.subunit_cross_share:.1%} of real unit edges cross "
+                    f"a sub-unit line; suggested clamp(2 / share, 2, 10), at "
+                    f"most the County-Edge Bias = "
+                    f"{GU.subunit_bias(test.subunit_cross_share, int(dpg.get_value(w['bias'])))}."))
             dpg.set_value(w["iters_note"], (
                 f"Suggested 100 x sqrt({test.n_units:,} units x "
                 f"{test.num_districts} districts) = "
                 f"{GU.iterations(test.n_units, test.num_districts):,}."))
+        if self._rules_has_subunits():
+            sub_w = float(dpg.get_value(w["sub_weight"]))
+            share = sub_w / wass if wass > 0 else 0.0
+            dpg.set_value(w["sub_note"], (
+                f"Suggested: a third of the county weight, "
+                f"{GU.subunit_weight(wass):g}, so counties come first when "
+                f"they conflict with cities. At {sub_w:g} one unit of excess "
+                f"costs {sub_w * 10:,.1f}"
+                + (f", {share:.2f}x a county violation." if wass > 0 else ".")))
         dpg.set_value(w["temp_note"], (
             "The probe's median change in the total score at the starting "
             "weights (the ramp's share of the Wasserman weight), so the run "
@@ -981,7 +1074,9 @@ class RulesMixin:
                  if staged else _pct(tol / 100.0))
         recal = bool(dpg.get_value(w["recal"]))
         dpg.set_value(w["apply_note"], (
-            f"Apply turns on Wasserman rules and Total Perimeter at the "
+            "Apply turns on Wasserman rules"
+            + (" (with rule 5)" if self._rules_has_subunits() else "")
+            + f" and Total Perimeter at the "
             f"weights above and switches off the scores ticked under Turn "
             f"off; sets the population tolerance to {start}"
             + (", with the Tolerance Ratchet reaching "
@@ -1043,6 +1138,9 @@ class RulesMixin:
         wass = int(dpg.get_value(w["wass_weight"]))
         p["wasserman_rules"].update(enabled=wass > 0, weight_splits=wass,
                                     weight_shortfall=wass)
+        if self._rules_has_subunits():
+            p["wasserman_rules"]["weight_subunits"] = float(
+                dpg.get_value(w["sub_weight"]))
         popdev = float(dpg.get_value(w["popdev_weight"]))
         p["pop_deviation"].update(enabled=popdev > 0,
                                   weight=popdev if popdev > 0
@@ -1055,7 +1153,7 @@ class RulesMixin:
         # Weights the rule set chose stay the rule set's: re-anchoring
         # would move them during the run.
         p["reanchor"]["mode"] = "off"
-        sub = dpg.get_value(w["subunit"])
+        has_sub = self._rules_has_subunits()
         self._rules_settings = {
             **self._rules_settings,
             "active": WASSERMAN, "tolerance_pct": tol, "staged_start": staged,
@@ -1068,7 +1166,9 @@ class RulesMixin:
             "compliant_start": bool(dpg.get_value(w["compliant"])),
             "iterations": int(dpg.get_value(w["iters"])),
             "initial_temp": float(dpg.get_value(w["temp"])),
-            "subunit_column": "" if sub == _NONE_COLUMN else str(sub),
+            "subunit_bias": (int(dpg.get_value(w["sub_bias"])) if has_sub
+                             else int(self._rules_settings.get("subunit_bias", 1))),
+            "rule5_allowed": int(dpg.get_value(w["rule5_allowed"])),
         }
         p["rule_set"] = dict(self._rules_settings)
         # Through the Goals panel's path, which keeps Hinge as it is: a rule
@@ -1176,21 +1276,6 @@ class RulesMixin:
 
     # ── The run and presets ──────────────────────────────────────────────────
 
-    def _rules_subunits(self, column: str):
-        """(ids, names) for a sub-unit column of the loaded map, or
-        (None, ()) without one."""
-        r = self.runner
-        if not column or r is None or r.gdf is None or column not in r.gdf.columns:
-            return None, ()
-        cached = self._rules_sub_cache
-        if cached is not None and cached[0] == (id(r.gdf), column):
-            return cached[1], cached[2]
-        vals = r.gdf[column].astype(str).values
-        names, ids = np.unique(vals, return_inverse=True)
-        out = (ids.astype(np.int64), tuple(str(n) for n in names))
-        self._rules_sub_cache = ((id(r.gdf), column), *out)
-        return out
-
     def _rule_set_run(self) -> RuleSetRun | None:
         """What the next run needs from the active rule set, or None."""
         key = self._rules_active
@@ -1198,12 +1283,10 @@ class RulesMixin:
             return None
         s = self._rules_settings
         has_county = self.runner is not None and self.runner.county_array is not None
-        sub_ids, sub_names = self._rules_subunits(s.get("subunit_column", ""))
         if key == HOUSE:
             return RuleSetRun(HOUSE, tolerance=self._rules_legal(),
                               compliant_start=bool(s["compliant_start"])
-                              and has_county,
-                              subunit_ids=sub_ids, subunit_names=sub_names)
+                              and has_county)
         return RuleSetRun(
             WASSERMAN, tolerance=float(s["tolerance_pct"]) / 100.0,
             staged=bool(s["staged_start"]),
@@ -1212,7 +1295,8 @@ class RulesMixin:
             ramp_start_share=float(s["ramp_start_pct"]) / 100.0,
             ramp_end=float(s["ramp_end_pct"]) / 100.0,
             compliant_start=bool(s["compliant_start"]) and has_county,
-            subunit_ids=sub_ids, subunit_names=sub_names)
+            subunit_bias=float(max(1, int(s.get("subunit_bias", 1)))),
+            rule5_allowed=max(0, int(s.get("rule5_allowed", 0))))
 
     def _rules_preset_values(self, geography: bool = False) -> dict:
         """The rule_set preset section: the active rule set and its
@@ -1312,8 +1396,8 @@ class RulesMixin:
         r = self.runner
         if rs is None or r is None or k < 1:
             return None
-        sig = (rs.key, rs.tolerance, self._rules_settings.get("subunit_column"),
-               k, id(r.populations), id(r.county_array))
+        sig = (rs.key, rs.tolerance, rs.rule5_allowed, k, id(r.populations),
+               id(r.county_array), id(getattr(r, "subunit_array", None)))
         if self._compliance_ev is None or self._compliance_ev[0] != sig:
             self._compliance_ev = (sig, r.compliance_evaluator(rs, k))
         return self._compliance_ev[1]

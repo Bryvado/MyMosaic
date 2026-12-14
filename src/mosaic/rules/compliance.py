@@ -14,8 +14,13 @@ Least perimeter (Wasserman):
    there, but it still fails the check -- waiving is a judgement, not a count.
 4. Splits: sum over counties of (districts touching it - 1), counting a
    district as touching a county when it holds people from it, at most k - 1.
-5. Sub-units, when a sub-unit column is loaded: no sub-unit small enough to
-   fit in one district is split between districts.
+5. Sub-units, when a sub-unit column is loaded in Shapefile Setup: rule 5
+   applies within each county, so a piece is the units of one sub-unit inside
+   one county. A piece of P people touches no more than
+   min_d = max(1, ceil(P / (I (1 + t)))) districts; the excess is the sum of
+   max(0, touches - min_d). "No more than necessary" is a judgement, so the
+   check passes at or under the excess the rule set allows (0 by default).
+   The five pieces with the most excess are named.
 
 Texas House county rule: whole units, every district within the legal
 variation, and no county rule violations (V = 0).
@@ -33,6 +38,7 @@ import numpy as np
 from mosaic import county_rule as CR
 from mosaic.rules import HOUSE, WASSERMAN
 from mosaic.rules.geography import county_graph, link_counties
+from mosaic.scoring.subunit_splits import build_subunit_data, subunit_counts
 from mosaic.scoring.total_perimeter import cut_length, total_perimeter
 
 # Rule 2 is met within this many people of the limit: the run's own checks
@@ -58,7 +64,9 @@ class ComplianceReport:
     split_cap: int = 0
     shortfall: int = 0
     short_counties: tuple = ()
-    subunit_splits: int | None = None
+    subunit_splits: int | None = None      # pieces split beyond min_d
+    subunit_excess: int | None = None      # sum of max(0, touches - min_d)
+    subunit_worst: tuple = ()              # ((name, excess, touches, min_d), ...)
     violations: int | None = None  # House V
     perimeter: float | None = None  # native units
     perimeter_km: float | None = None
@@ -79,7 +87,8 @@ class ComplianceEvaluator:
     def __init__(self, rule_set: str, populations, num_districts: int,
                  tolerance: float, *, county_ids=None, county_names=None,
                  perimeter_data=None, edge_u=None, edge_v=None,
-                 subunit_ids=None, subunit_names=None):
+                 subunit_ids=None, subunit_names=None,
+                 rule5_allowed: int = 0):
         self.rule_set = rule_set
         self.k = int(num_districts)
         self.pops = np.asarray(populations, dtype=np.float64)
@@ -101,17 +110,14 @@ class ComplianceEvaluator:
                     edge_u, edge_v, self.county_ids, self.n_counties))
         else:
             self.n_counties = 0
-        self.subunit_ids = (None if subunit_ids is None
-                            else np.asarray(subunit_ids, dtype=np.int64))
+        # Sub-unit ids are -1 for a unit in no sub-unit.
         self.subunit_names = list(subunit_names or [])
-        if self.subunit_ids is not None:
-            self.n_subunits = int(self.subunit_ids.max()) + 1
-            sub_pops = np.bincount(self.subunit_ids, weights=self.pops,
-                                   minlength=self.n_subunits)
-            # A sub-unit larger than one district must be split; rule 5 asks
-            # only that the ones that fit are not.
-            self.subunit_fits = (sub_pops > 0) & (
-                sub_pops <= self.ideal * (1.0 + self.tolerance) + _EPS)
+        self.rule5_allowed = max(0, int(rule5_allowed))
+        self.subunits = None
+        if subunit_ids is not None and rule_set == WASSERMAN:
+            self.subunits = build_subunit_data(
+                subunit_ids, self.pops, self.ideal, self.tolerance,
+                county_ids=self.county_ids, subunit_names=self.subunit_names)
 
     # -- pieces ---------------------------------------------------------------
 
@@ -179,23 +185,35 @@ class ComplianceEvaluator:
             checks.append(RuleCheck(
                 "splits", "Rule 4: county splits", total <= cap,
                 f"{total} splits (cap {cap})"))
-        if self.subunit_ids is not None:
-            sk = self.subunit_ids * self.k + np.asarray(a, dtype=np.int64)
-            sxd = np.bincount(sk, weights=self.pops,
-                              minlength=self.n_subunits * self.k
-                              ).reshape(self.n_subunits, self.k)
-            split = ((sxd > 0).sum(axis=1) > 1) & self.subunit_fits
-            sub_splits = int(split.sum())
-            names = [self.subunit_names[s] if s < len(self.subunit_names)
-                     else str(s) for s in np.flatnonzero(split)[:12]]
+        sub_excess = None
+        worst: tuple = ()
+        if self.subunits is not None:
+            data = self.subunits
+            sc = subunit_counts(a, data, self.k, self.pops)
+            sub_splits, sub_excess = sc.split_pieces, sc.excess
+            # The five pieces with the most excess; ties by size, then name.
+            order = sorted(np.flatnonzero(sc.excess_by_piece),
+                           key=lambda p: (-int(sc.excess_by_piece[p]),
+                                          -float(data.piece_pop[p]),
+                                          data.piece_name(p, self.county_names)))
+            worst = tuple(
+                (data.piece_name(p, self.county_names),
+                 int(sc.excess_by_piece[p]), int(sc.touches[p]),
+                 int(data.min_d[p]))
+                for p in order[:5])
+            allowed = self.rule5_allowed
             checks.append(RuleCheck(
-                "subunits", "Rule 5: sub-units", sub_splits == 0,
-                f"{sub_splits} split", ", ".join(map(str, names))))
+                "subunits", "Rule 5: sub-units", sub_excess <= allowed,
+                f"{sub_splits} split piece(s), excess {sub_excess} "
+                f"(allowed {allowed})",
+                ", ".join(f"{n} +{e} ({t} districts, needs {m})"
+                          for n, e, t, m in worst)))
         return ComplianceReport(
             rule_set=WASSERMAN, checks=tuple(checks), max_deviation=dev,
             total_splits=int(total), split_cap=int(cap),
             shortfall=int(shortfall), short_counties=short_names,
-            subunit_splits=sub_splits, perimeter=perimeter, perimeter_km=km,
+            subunit_splits=sub_splits, subunit_excess=sub_excess,
+            subunit_worst=worst, perimeter=perimeter, perimeter_km=km,
             iteration=int(iteration))
 
     def _house(self, a, checks, dev, perimeter, km, iteration):

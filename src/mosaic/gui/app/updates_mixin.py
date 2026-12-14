@@ -64,6 +64,7 @@ _FEEDS = (
     ("_buf_cs_total", "county_total_splits_history", None),
     ("_buf_cs_cap", "county_split_cap_history", None),
     ("_buf_cs_short", "county_whole_shortfall_history", None),
+    ("_buf_cs_sub", "subunit_excess_history", None),
     ("_buf_hc", "holistic_compactness_history", _rating),
     ("_buf_hsplit", "holistic_splitting_history", None),
     ("_buf_hprop", "holistic_proportionality_history", _rating),
@@ -104,7 +105,8 @@ _PANEL_SERIES = {
                             "county_unified_districts_history"),
     "panel_wass": ("county_total_splits_history",
                    "county_split_cap_history",
-                   "county_whole_shortfall_history"),
+                   "county_whole_shortfall_history",
+                   "subunit_excess_history"),
     "panel_mm": ("mm_history",),
     "panel_eg": ("eg_history",),
     "panel_pb": ("partisan_bias_history",),
@@ -862,13 +864,20 @@ class UpdatesMixin:
                 dpg.configure_item("cs_wass_grp", show=wass_on)
                 self._set_chart_inactive("wass_inactive_lbl", not wass_on)
                 if wass_on:
-                    for buf, series in ((self._buf_cs_total, "cs_wass_total_series"),
-                                        (self._buf_cs_short, "cs_wass_short_series"),
-                                        (self._buf_cs_cap, "cs_wass_cap_series")):
+                    # Rule 5 is drawn only with a sub-unit column loaded.
+                    sub_on = (self.runner is not None
+                              and getattr(self.runner, "subunit_array", None)
+                              is not None)
+                    dpg.configure_item("cs_wass_sub_series", show=sub_on)
+                    lines = [(self._buf_cs_total, "cs_wass_total_series"),
+                             (self._buf_cs_short, "cs_wass_short_series"),
+                             (self._buf_cs_cap, "cs_wass_cap_series")]
+                    if sub_on:
+                        lines.append((self._buf_cs_sub, "cs_wass_sub_series"))
+                    for buf, series in lines:
                         _render(buf, series, "cs_wass_x", "cs_wass_y", fit_y=False)
                     hi = max((max(b.plot_data(limit)[1], default=0.0)
-                              for b in (self._buf_cs_total, self._buf_cs_short,
-                                        self._buf_cs_cap)), default=0.0)
+                              for b, _s in lines), default=0.0)
                     dpg.set_axis_limits("cs_wass_y", 0.0, hi + max(1.0, hi * 0.05))
 
         pp_on    = dpg.get_value(self._pp_enabled)
@@ -1421,6 +1430,7 @@ class UpdatesMixin:
             self._buf_pb, self._buf_pg,
             self._buf_pp, self._buf_reock, self._buf_hc, self._buf_tp,
             self._buf_cs_total, self._buf_cs_cap, self._buf_cs_short,
+            self._buf_cs_sub,
             self._buf_hsplit, self._buf_hprop, self._buf_hcmp,
             self._buf_popdev,
             self._buf_popdev_max, self._buf_popdev_mean, self._buf_cuts,
@@ -1442,6 +1452,7 @@ class UpdatesMixin:
             "pb_series", "pg_series",
             "pp_series", "reock_series", "tp_series",
             "cs_wass_total_series", "cs_wass_short_series", "cs_wass_cap_series",
+            "cs_wass_sub_series",
             "hc_series", "hsplit_series", "hprop_series", "hprop_inversion_series",
             "hsplit_excess_series", "hsplit_scd_series",
             "hsplit_target_series",

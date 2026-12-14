@@ -67,6 +67,11 @@ class ShapefileConfig:
     pop_col: str
     id_col: str
     county_col: Optional[str] = None
+    # Optional sub-units (cities / towns) for Wasserman rule 5: a string or
+    # integer column whose "none" (or empty / NaN) means "not in any
+    # sub-unit", and an optional column naming them (place_nm).
+    subunit_col: Optional[str] = None
+    subunit_name_col: Optional[str] = None
     elections: list[tuple[str, str]] = field(default_factory=list)  # [(dem_col, gop_col)]
     # Year of each election, parallel to ``elections`` (None = not given).
     # Required when two elections are loaded: the later year is the newer one.

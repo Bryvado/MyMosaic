@@ -22,6 +22,12 @@ and a population-only lower bound on splits: a district holds at most
 I + floor(I * t) people, so a county of P_c people touches at least
 ceil(P_c / (I + floor(I * t))) districts.
 
+With a sub-unit column (Shapefile Setup), it adds rule 5's side: how many
+sub-units and pieces there are (a piece is one sub-unit's units inside one
+county), the pieces too big for one district with the min_d
+= max(1, ceil(P / (I (1 + t)))) each must touch, and the share of real unit
+edges that cross a sub-unit line, which sets the Sub-unit-edge bias.
+
 The test is a pure function of the map's arrays; the move-scale probe
 (mosaic.rules.probe) is attached to it afterwards.
 """
@@ -57,6 +63,15 @@ class CountyRow:
 
 
 @dataclass(frozen=True)
+class PieceRow:
+    """A rule 5 piece larger than one district."""
+    name: str
+    pop: float
+    ratio: float          # P / I
+    min_d: int            # districts it must touch at least
+
+
+@dataclass(frozen=True)
 class ProbeSummary:
     """The move-scale probe, as the test keeps it (see mosaic.rules.probe)."""
 
@@ -66,6 +81,7 @@ class ProbeSummary:
     d_perimeter: tuple = ()     # signed change in the Total Perimeter penalty
     d_violations: tuple = ()    # signed change in county violation units
     moves: dict = field(default_factory=dict)
+    d_subunits: tuple = ()      # signed change in rule 5 excess (sub-units)
 
     def _abs(self, values) -> np.ndarray:
         return np.abs(np.asarray(values, dtype=np.float64))
@@ -88,13 +104,19 @@ class ProbeSummary:
         return (float(np.percentile(self._abs(self.d_violations), 95))
                 if self.n else 0.0)
 
-    def total_deltas(self, w_perimeter: float, w_violation: float) -> np.ndarray:
+    def total_deltas(self, w_perimeter: float, w_violation: float,
+                     w_subunit: float = 0.0) -> np.ndarray:
         """|change in the total score| per sampled proposal, for these
-        weights: ``w_perimeter`` per Total Perimeter penalty point and
-        ``w_violation`` per violation unit."""
+        weights: ``w_perimeter`` per Total Perimeter penalty point,
+        ``w_violation`` per county violation unit and ``w_subunit`` per unit
+        of rule 5 excess."""
         dp = np.asarray(self.d_perimeter, dtype=np.float64)
         dv = np.asarray(self.d_violations, dtype=np.float64)
-        return np.abs(w_perimeter * dp + w_violation * dv)
+        total = w_perimeter * dp + w_violation * dv
+        if w_subunit and len(self.d_subunits) == len(dp):
+            total = total + w_subunit * np.asarray(self.d_subunits,
+                                                   dtype=np.float64)
+        return np.abs(total)
 
 
 @dataclass(frozen=True)
@@ -121,6 +143,11 @@ class GeographyTest:
     n_counties: int = 0
     probe: ProbeSummary | None = None
     key: str = ""
+    # Rule 5, with a sub-unit column: 0 sub-units means none is loaded.
+    n_subunits: int = 0
+    n_pieces: int = 0
+    big_pieces: tuple = ()        # PieceRow, largest first
+    subunit_cross_share: float = 0.0
 
     # -- counts ---------------------------------------------------------------
 
@@ -145,16 +172,19 @@ class GeographyTest:
     def to_json(self) -> str:
         data = asdict(self)
         data["counties"] = [asdict(c) for c in self.counties]
+        data["big_pieces"] = [asdict(p) for p in self.big_pieces]
         if self.probe is not None:
             data["probe"] = {**asdict(self.probe),
                              "d_perimeter": [float(x) for x in self.probe.d_perimeter],
-                             "d_violations": [float(x) for x in self.probe.d_violations]}
+                             "d_violations": [float(x) for x in self.probe.d_violations],
+                             "d_subunits": [float(x) for x in self.probe.d_subunits]}
         return json.dumps(data, separators=(",", ":"))
 
     @classmethod
     def from_json(cls, text: str) -> GeographyTest:
         data = json.loads(text)
         data["counties"] = tuple(CountyRow(**c) for c in data.get("counties", ()))
+        data["big_pieces"] = tuple(PieceRow(**p) for p in data.get("big_pieces", ()))
         probe = data.get("probe")
         if probe is not None:
             probe = ProbeSummary(
@@ -162,7 +192,8 @@ class GeographyTest:
                 start=str(probe.get("start", "")),
                 d_perimeter=tuple(float(x) for x in probe.get("d_perimeter", ())),
                 d_violations=tuple(float(x) for x in probe.get("d_violations", ())),
-                moves=dict(probe.get("moves", {})))
+                moves=dict(probe.get("moves", {})),
+                d_subunits=tuple(float(x) for x in probe.get("d_subunits", ())))
         data["probe"] = probe
         return cls(**data)
 
@@ -213,7 +244,10 @@ def split_lower_bound(county_pops, ideal: float, people_tol: int) -> int:
 
 
 def cross_county_share(edge_u, edge_v, county_ids, real_edge_mask=None) -> float:
-    """Share of real unit edges whose two ends are in different counties."""
+    """Share of real unit edges whose two ends are in different counties.
+
+    Works for any per-unit key: with sub-unit ids (-1 for none) it is the
+    share of real edges that cross a sub-unit line."""
     cu = np.asarray(county_ids)[np.asarray(edge_u)]
     cv = np.asarray(county_ids)[np.asarray(edge_v)]
     real = (np.ones(len(cu), dtype=bool) if real_edge_mask is None
@@ -230,12 +264,14 @@ def geography_test(populations, county_ids, num_districts: int,
                    tolerance: float, *, edge_u, edge_v, real_edge_mask=None,
                    county_names=None, rule_set: str = WASSERMAN,
                    near_fit: float = NEAR_FIT_VARIATION,
-                   key: str = "") -> GeographyTest:
+                   key: str = "", subunit_ids=None,
+                   subunit_names=None) -> GeographyTest:
     """Run the geography test (everything but the probe).
 
     ``tolerance`` is the rule set's tolerance: Wasserman's hard limit, or for
     the House rule the run's own (its legal variation is ``near_fit``).
     ``county_ids`` may be None, in which case the county parts are empty.
+    ``subunit_ids`` (-1 for a unit in no sub-unit) adds rule 5's part.
     """
     k = int(num_districts)
     if k < 1:
@@ -289,6 +325,28 @@ def geography_test(populations, county_ids, num_districts: int,
         total_required = int(required.sum())
         counties_required = int((required >= 1).sum())
 
+    n_sub = n_pieces = 0
+    big: list[PieceRow] = []
+    sub_cross = 0.0
+    if subunit_ids is not None and rule_set == WASSERMAN and len(pops):
+        from mosaic.scoring.subunit_splits import build_subunit_data
+        data = build_subunit_data(subunit_ids, pops, ideal, t,
+                                  county_ids=county_ids,
+                                  subunit_names=subunit_names)
+        if data is not None:
+            n_sub = int(data.n_subunits)
+            n_pieces = int(data.n_pieces)
+            cn = list(county_names or [])
+            for p in np.flatnonzero(data.min_d > 1):
+                big.append(PieceRow(
+                    name=data.piece_name(int(p), cn),
+                    pop=float(data.piece_pop[p]),
+                    ratio=float(data.piece_pop[p]) / max(ideal, 1.0),
+                    min_d=int(data.min_d[p])))
+            big.sort(key=lambda r: (-r.pop, r.name))
+            sub_cross = cross_county_share(edge_u, edge_v, subunit_ids,
+                                           real_edge_mask)
+
     return GeographyTest(
         rule_set=rule_set, num_districts=k, tolerance=t, total_pop=total,
         ideal=ideal, people_tol=ptol, low=low, high=high, n_units=len(pops),
@@ -297,7 +355,8 @@ def geography_test(populations, county_ids, num_districts: int,
         counties=tuple(rows), total_required=total_required,
         counties_required=counties_required, split_cap=max(0, k - 1),
         split_lower_bound=lower, cross_share=cross, n_counties=n_counties,
-        key=key)
+        key=key, n_subunits=n_sub, n_pieces=n_pieces, big_pieces=tuple(big),
+        subunit_cross_share=sub_cross)
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -330,6 +389,12 @@ def feasibility_line(test: GeographyTest) -> str:
         line += (f" Population alone forces at least "
                  f"{_plural(test.split_lower_bound, 'split', 'splits')} of the "
                  f"{test.split_cap} rule 4 allows.")
+    if test.n_subunits:
+        n_big = len(test.big_pieces)
+        line += (f" Rule 5: {_plural(test.n_pieces, 'sub-unit piece', 'sub-unit pieces')}"
+                 f", {n_big} larger than one district"
+                 + (" (each may touch only the districts its size needs)."
+                    if n_big else "."))
     if test.granularity_warning:
         line += (" Units are coarse for this band: single-unit flips cannot "
                  "balance populations well.")

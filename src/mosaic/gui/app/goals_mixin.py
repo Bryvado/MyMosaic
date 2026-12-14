@@ -276,7 +276,10 @@ class GoalsMixin:
                     # is the one it has always had.
                     *((tuple(cfg.election_years),)
                       if getattr(cfg, "election_years", None) else ()),
-                    tuple(sorted((getattr(cfg, "demographics", None) or {}).items())))
+                    tuple(sorted((getattr(cfg, "demographics", None) or {}).items())),
+                    # Sub-units only when chosen, for the same reason.
+                    *((cfg.subunit_col, cfg.subunit_name_col)
+                      if getattr(cfg, "subunit_col", None) else ()))
         return (path, mtime, int(dpg.get_value(self._num_districts)),
                 round(dpg.get_value(self._tolerance) / 100.0, 6), cols)
 

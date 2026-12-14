@@ -141,6 +141,12 @@ class MenuMixin:
             "elections":  [list(e) for e in (config.elections or ())],
             "demographics": config.demographics,
         }
+        # Sub-units (Wasserman rule 5): only written when chosen, so an entry
+        # without them reads exactly as it did before they existed.
+        if getattr(config, "subunit_col", None):
+            out["subunit_col"] = config.subunit_col
+            if getattr(config, "subunit_name_col", None):
+                out["subunit_name_col"] = config.subunit_name_col
         # Only written when a year was given, so a one-election map's entry
         # (and its history) reads exactly as it did before years existed.
         years = list(getattr(config, "election_years", None) or ())
@@ -170,6 +176,9 @@ class MenuMixin:
             pop_col=data.get("pop_col", ""),
             id_col=data.get("id_col", ""),
             county_col=data.get("county_col"),
+            subunit_col=data.get("subunit_col") or None,
+            subunit_name_col=(data.get("subunit_name_col") or None
+                              if data.get("subunit_col") else None),
             elections=elections,
             election_years=years,
             demographics=data.get("demographics") or None,
@@ -333,6 +342,7 @@ class MenuMixin:
         ("county_splits", "weight_unified", "_w_county_unified"),
         ("wasserman_rules", "weight_splits", "_w_wasserman_splits"),
         ("wasserman_rules", "weight_shortfall", "_w_wasserman_shortfall"),
+        ("wasserman_rules", "weight_subunits", "_w_wasserman_subunits"),
         ("holistic_splitting", "weight", "_w_holistic_splitting"),
         ("holistic_splitting", "unclipped", "_hsplit_unclipped"),
         ("county_bias", "multiplier", "_county_bias"),

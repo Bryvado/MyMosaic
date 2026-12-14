@@ -283,7 +283,7 @@ def _nb_shuffle_range(order, a, b, fast, state):
 @_njit(cache=True)
 def _nb_balanced_attempts(eu, ev, n, sub_pops, total_pop, min_pop, max_pop,
                           one_sided, max_attempts, seed, work, fast,
-                          cross, inv_bias):
+                          cross, inv_bias, cross2, inv_bias2):
     """Compiled randomized-Kruskal retry loop with a per-region RNG seed.
 
     The compiled mode seeds Numba's RNG from one caller-supplied NumPy draw.
@@ -295,6 +295,11 @@ def _nb_balanced_attempts(eu, ev, n, sub_pops, total_pop, min_pop, max_pop,
     weights is equivalent in distribution to: each cross edge joins the
     early pool with probability 1/B, early pool shuffled, then late pool
     shuffled -- O(m) instead of an O(m log m) sort.
+
+    A non-empty ``cross2`` (cross-sub-unit edge mask) applies the Sub-unit-
+    edge bias the same way, with inv_bias2 = 1/B_s; an edge that crosses
+    both lines must pass both draws to join the early pool. With ``cross2``
+    empty the draws are exactly those of the county bias alone.
     """
     if not fast:
         np.random.seed(seed)
@@ -302,7 +307,9 @@ def _nb_balanced_attempts(eu, ev, n, sub_pops, total_pop, min_pop, max_pop,
     (ptr, idx, deg, cur, bfsq, par, vis, stp, insub, res, cand,
      uf_par, uf_rank, mst_eu, mst_ev) = work
     m = len(eu)
-    biased = len(cross) > 0
+    has1 = len(cross) > 0
+    has2 = len(cross2) > 0
+    biased = has1 or has2
     order = np.empty(m, dtype=np.int32)
     for _ in range(max_attempts):
         if biased:
@@ -310,13 +317,20 @@ def _nb_balanced_attempts(eu, ev, n, sub_pops, total_pop, min_pop, max_pop,
             hi = m
             for i in range(m):
                 early = True
-                if cross[i]:
+                if has1 and cross[i]:
                     if fast:
                         state, value = _nb_fast_draw(state)
                         u = float(value >> np.uint64(11)) * (1.0 / 9007199254740992.0)
                     else:
                         u = np.random.random()
                     early = u < inv_bias
+                if early and has2 and cross2[i]:
+                    if fast:
+                        state, value = _nb_fast_draw(state)
+                        u = float(value >> np.uint64(11)) * (1.0 / 9007199254740992.0)
+                    else:
+                        u = np.random.random()
+                    early = u < inv_bias2
                 if early:
                     order[lo] = i
                     lo += 1
@@ -573,6 +587,8 @@ def find_balanced_cut_fast(
     timeout: float | None = None,
     out_state: dict | None = None,
     _nodes_sorted: bool = False,
+    subunit_array: Optional[np.ndarray] = None,
+    subunit_bias: float = 1.0,
 ) -> list | None:
     """Numba implementation of the balanced-cut interface.
 
@@ -639,6 +655,12 @@ def find_balanced_cut_fast(
         if county_array is not None and county_bias != 1.0:
             cty_local = county_array[merged_nodes]
             cross_county_mask = (cty_local[local_eu] != cty_local[local_ev])
+        # Sub-unit-edge bias: an edge whose ends are in different sub-units
+        # (a unit in none counts as its own side) crosses a sub-unit line.
+        cross_sub_mask = None
+        if subunit_array is not None and subunit_bias != 1.0:
+            sub_local = subunit_array[merged_nodes]
+            cross_sub_mask = (sub_local[local_eu] != sub_local[local_ev])
 
         # Kernels initialize the active range themselves. Retain the capacity
         # across proposals; only successful out_state callers need snapshots.
@@ -649,12 +671,15 @@ def find_balanced_cut_fast(
         # Timed cuts check the deadline between attempts in the loop below.
         if timeout is None:
             biased = cross_county_mask is not None
+            biased2 = cross_sub_mask is not None
             v, root, tail, cnt = _nb_balanced_attempts(
                 local_eu, local_ev, n, sub_pops, total_pop, min_pop, max_pop,
                 one_sided, max_attempts, np.random.randint(0, 2**31 - 1),
                 scratch.tree_buffers(), scratch.tree_mode == "fast",
                 cross_county_mask if biased else _NO_CROSS,
-                1.0 / county_bias if biased else 1.0)
+                1.0 / county_bias if biased else 1.0,
+                cross_sub_mask if biased2 else _NO_CROSS,
+                1.0 / subunit_bias if biased2 else 1.0)
             if v < 0:
                 return None
             return _pack_fast_cut(merged_nodes, scratch.tree_buffers(), n,
@@ -665,7 +690,7 @@ def find_balanced_cut_fast(
             if start_time and (time.perf_counter() - start_time) > timeout:
                 return None
 
-            if cross_county_mask is None:
+            if cross_county_mask is None and cross_sub_mask is None:
                 # No county bias: ascending-weight Kruskal over i.i.d. uniform
                 # weights is Kruskal over a uniform random edge permutation.
                 # permutation(m) gives that same distribution without the float
@@ -675,7 +700,10 @@ def find_balanced_cut_fast(
                 # County bias tilts edge order toward within-county cuts, so we
                 # need real weights to scale before sorting.
                 weights = np.random.random(m)
-                weights[cross_county_mask] *= county_bias
+                if cross_county_mask is not None:
+                    weights[cross_county_mask] *= county_bias
+                if cross_sub_mask is not None:
+                    weights[cross_sub_mask] *= subunit_bias
                 sorted_idx = np.argsort(weights).astype(np.int32)
 
             k = int(_nb_kruskal_mst(

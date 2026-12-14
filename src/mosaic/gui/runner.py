@@ -16,6 +16,7 @@ from mosaic import collinearity as CL
 from mosaic import county_rule as CR
 from mosaic import perf as PF
 from mosaic import reanchor as RA
+from mosaic import rules as RS
 from mosaic.graph import (
     build_adjacency_graph,
     get_cache_path,
@@ -76,6 +77,11 @@ from mosaic.scoring.precompute import (
     precompute_pp_data,
 )
 from mosaic.scoring.reock import ReockData, precompute_reock_data
+from mosaic.scoring.subunit_splits import (
+    SubunitCache,
+    build_subunit_data,
+    parse_subunits,
+)
 from mosaic.scoring.terms import (
     penalties,
     plan_terms,
@@ -184,16 +190,18 @@ CRS_PERIMETER_WARNING = ("Geographic CRS (degrees): perimeter scores need a "
 class ProposalCaches:
     """The per-proposal score caches of one run, proposed and accepted together.
 
-    Compactness (Polsby-Popper + Reock) and Total Perimeter each track the
-    accepted plan and rebuild only what a proposal changed. ``propose`` puts
-    their values into the score_plan kwargs; ``accept`` commits the last
-    proposal. A rejected proposal is simply never accepted.
+    Compactness (Polsby-Popper + Reock), Total Perimeter and the Wasserman
+    rule 5 sub-unit counts each track the accepted plan and rebuild only what
+    a proposal changed. ``propose`` puts their values into the score_plan
+    kwargs; ``accept`` commits the last proposal. A rejected proposal is
+    simply never accepted.
     """
 
-    def __init__(self, compactness=None, perimeter=None):
+    def __init__(self, compactness=None, perimeter=None, subunits=None):
         self.compactness = compactness
         self.perimeter = perimeter
-        self._pending = (None, None)
+        self.subunits = subunits
+        self._pending = (None, None, None)
 
     def seed(self, skw: dict) -> None:
         if self.compactness is not None:
@@ -201,24 +209,32 @@ class ProposalCaches:
             skw["_compactness_scores"] = (cur.pp_score, cur.reock_score)
         if self.perimeter is not None:
             skw["_perimeter_cut"] = self.perimeter.current.cut_length
+        if self.subunits is not None:
+            cur = self.subunits.current
+            skw["_subunit_counts"] = (cur.excess, cur.split_pieces)
 
     def propose(self, assignment, skw: dict) -> None:
-        c = p = None
+        c = p = s = None
         if self.compactness is not None:
             c = self.compactness.propose(assignment)
             skw["_compactness_scores"] = (c.pp_score, c.reock_score)
         if self.perimeter is not None:
             p = self.perimeter.propose(assignment)
             skw["_perimeter_cut"] = p.cut_length
-        self._pending = (c, p)
+        if self.subunits is not None:
+            s = self.subunits.propose(assignment)
+            skw["_subunit_counts"] = (s.excess, s.split_pieces)
+        self._pending = (c, p, s)
 
     def accept(self) -> None:
-        c, p = self._pending
+        c, p, s = self._pending
         if c is not None:
             self.compactness.accept(c)
         if p is not None:
             self.perimeter.accept(p)
-        self._pending = (None, None)
+        if s is not None:
+            self.subunits.accept(s)
+        self._pending = (None, None, None)
 
 
 class AlgorithmRunner:
@@ -234,6 +250,11 @@ class AlgorithmRunner:
         self.county_array: Optional[np.ndarray] = None
         self.county_pops: Optional[np.ndarray] = None
         self.county_names: Optional[list] = None    # by county index
+        # Sub-units (cities / towns), Wasserman rule 5: index per unit, -1
+        # for a unit in no sub-unit, with the flag kept beside it.
+        self.subunit_array: Optional[np.ndarray] = None
+        self.subunit_none: Optional[np.ndarray] = None
+        self.subunit_names: Optional[list] = None   # by sub-unit index
         self.pp_data: Optional[PPData] = None
         self.reock_data: Optional[ReockData] = None
         self.perimeter_data = None          # Total Perimeter edge lengths
@@ -363,6 +384,25 @@ class AlgorithmRunner:
                 self.county_array = None
                 self.county_pops = None
                 self.county_names = None
+
+            # Sub-unit array: stored like the county array, -1 = "none"
+            self.subunit_array = self.subunit_none = self.subunit_names = None
+            sub_col = getattr(config, "subunit_col", None)
+            if sub_col and sub_col in gdf.columns:
+                name_col = getattr(config, "subunit_name_col", None)
+                ids, labels = parse_subunits(
+                    gdf[sub_col].values,
+                    gdf[name_col].values if name_col and name_col in gdf.columns
+                    else None)
+                if (ids >= 0).any():
+                    self.subunit_array = ids
+                    self.subunit_none = ids < 0
+                    self.subunit_names = labels
+                    log.info(f"Sub-unit col '{sub_col}': {len(labels)} sub-units, "
+                             f"{int(self.subunit_none.sum()):,} units in none")
+                else:
+                    log.warning(f"Sub-unit column '{sub_col}' has no sub-unit "
+                                "values (every unit reads as none); rule 5 is off")
 
             # Election arrays
             self.election_arrays = []
@@ -605,11 +645,24 @@ class AlgorithmRunner:
         cfg = score_config if score_config is not None else self.state.score_config
         return TR.trend_from_config(cfg, self.election_arrays, self.election_years)
 
-    def score_kwargs(self, num_districts: int, tolerance: float, score_config=None) -> dict:
+    def subunit_data(self, num_districts: int, tolerance: float):
+        """Wasserman rule 5's per-run constants, or None without a sub-unit
+        column. ``tolerance`` is the t in min_d = max(1, ceil(P / (I (1 +
+        t)))): rule 2's limit when the Wasserman rule set is running."""
+        if self.subunit_array is None or self.populations is None:
+            return None
+        ideal = float(self.populations.sum()) / max(1, int(num_districts))
+        return build_subunit_data(
+            self.subunit_array, self.populations, ideal, tolerance,
+            county_ids=self.county_array, subunit_names=self.subunit_names)
+
+    def score_kwargs(self, num_districts: int, tolerance: float, score_config=None,
+                     subunit_tolerance: float | None = None) -> dict:
         """Prepare score_plan inputs for this map and district count.
 
         Call after per-run minority-cohesion and community-congruence
         precomputation. County constants are computed for the supplied tolerance.
+        ``subunit_tolerance`` is rule 5's t (default: ``tolerance``).
         """
         ideal_pop = self.populations.sum() / num_districts
         _cfg = score_config if score_config is not None else self.state.score_config
@@ -624,7 +677,12 @@ class AlgorithmRunner:
             if self.county_array is not None
             else None
         )
+        _sub_w = getattr(_cfg, "weight_wasserman_subunits", 0.0)
+        subunit_data = (self.subunit_data(
+            num_districts, tolerance if subunit_tolerance is None
+            else subunit_tolerance) if _sub_w else None)
         return dict(
+            subunit_data=subunit_data,
             county_ids=self.county_array,
             county_data=county_data,
             populations=self.populations,
@@ -712,7 +770,12 @@ class AlgorithmRunner:
                     for t in _targets.values()),
             )
 
-        skw = self.score_kwargs(num_districts, tolerance, score_config)
+        # Rule 5's min_d uses rule 2's limit while the Wasserman rule set runs
+        # (a staged start begins looser, but the rule is the rule's).
+        _sub_tol = (rule_set.tolerance if rule_set is not None
+                    and rule_set.key == RS.WASSERMAN else tolerance)
+        skw = self.score_kwargs(num_districts, tolerance, score_config,
+                                subunit_tolerance=_sub_tol)
         if self.vap_data is not None and score_config.weight_representation:
             from mosaic.scoring.opportunity import _get_prep
 
@@ -754,9 +817,16 @@ class AlgorithmRunner:
             if score_config.weight_total_perimeter:
                 perimeter = PerimeterCache(assignment, self.perimeter_data)
 
-        if compactness is None and perimeter is None:
+        # Rule 5: per-(piece, district) populations, adjusted for moved units.
+        subunits = None
+        if skw.get("subunit_data") is not None \
+                and score_config.weight_wasserman_subunits:
+            subunits = SubunitCache(assignment, skw["subunit_data"],
+                                    num_districts, self.populations)
+
+        if compactness is None and perimeter is None and subunits is None:
             return skw, None
-        cache = ProposalCaches(compactness, perimeter)
+        cache = ProposalCaches(compactness, perimeter, subunits)
         cache.seed(skw)
         return skw, cache
 
@@ -799,8 +869,9 @@ class AlgorithmRunner:
             county_ids=self.county_array, county_names=self.county_names,
             perimeter_data=self.perimeter_data,
             edge_u=ctx.edge_u, edge_v=ctx.edge_v,
-            subunit_ids=rule_set.subunit_ids,
-            subunit_names=rule_set.subunit_names)
+            subunit_ids=self.subunit_array,
+            subunit_names=self.subunit_names,
+            rule5_allowed=getattr(rule_set, "rule5_allowed", 0))
 
     def _perf_meta(self, base_config, annealing_config, **run) -> dict:
         """The run's settings, for the performance log's sidecar.
@@ -907,6 +978,13 @@ class AlgorithmRunner:
         ctx.scratch.tree_mode = tree_mode
         log.info("Tree mode: %s", tree_mode)
         effective_bias = county_bias if county_bias_enabled else 1.0
+        # Sub-unit-edge bias (Wasserman rule 5): like County-Edge Bias, on
+        # edges that cross a sub-unit line, while the rule set is running.
+        _rs = rule_set
+        sub_bias = (float(getattr(_rs, "subunit_bias", 1.0))
+                    if _rs is not None and _rs.key == RS.WASSERMAN
+                    and self.subunit_array is not None else 1.0)
+        sub_bias_array = self.subunit_array if sub_bias != 1.0 else None
         # Freeze the n=3 mix at run start. When n3_enabled is False, the dispatch
         # in the hot loop short-circuits BEFORE np.random.random() is even called,
         # so a pure n=2 run pays only a single bool check per iteration.
@@ -1279,7 +1357,8 @@ class AlgorithmRunner:
                     "score" if rule_set.key == RULES_HOUSE else "perimeter")
                 # The ramp only means something with the Wasserman score on.
                 if (steer_config.weight_wasserman_splits > 0
-                        or steer_config.weight_wasserman_shortfall > 0):
+                        or steer_config.weight_wasserman_shortfall > 0
+                        or steer_config.weight_wasserman_subunits > 0):
                     _ramp_span = rule_set.ramp_iterations(max_iterations)
                 _report = compliance.evaluate(assignment, 0)
                 self.state.update(compliance=_report)
@@ -1298,7 +1377,9 @@ class AlgorithmRunner:
                 return (steer_config.weight_wasserman_splits
                         * ps.wasserman_splits_score
                         + steer_config.weight_wasserman_shortfall
-                        * ps.wasserman_shortfall_score)
+                        * ps.wasserman_shortfall_score
+                        + steer_config.weight_wasserman_subunits
+                        * ps.wasserman_subunit_score)
 
             # A staged start's stragglers: districts drawn before the limit
             # tightened and still outside it. Moves only ever create districts
@@ -1795,6 +1876,7 @@ class AlgorithmRunner:
                     tree_mode=tree_mode,
                     county_bias_enabled=county_bias_enabled,
                     county_bias=effective_bias,
+                    subunit_bias=sub_bias,
                     flip_enabled=flip_enabled, flip_midpoint=flip_midpoint,
                     flip_steepness=_FLIP_STEEPNESS,
                     n3_enabled=n3_enabled, n3_probability=n3_probability,
@@ -1950,6 +2032,7 @@ class AlgorithmRunner:
                         proposal_cut_indices,
                         county_array=self.county_array,
                         county_bias=effective_bias,
+                        subunit_array=sub_bias_array, subunit_bias=sub_bias,
                         _stats=perf.flip_stats,
                     )
                 elif n3_enabled and np.random.random() < n3_probability:
@@ -1959,6 +2042,7 @@ class AlgorithmRunner:
                         ctx, assignment, self.populations, ideal_pop, active_tolerance,
                         proposal_cut_indices,
                         county_array=self.county_array, county_bias=effective_bias,
+                        subunit_array=sub_bias_array, subunit_bias=sub_bias,
                         max_attempts_per_stage=n3_max_attempts_per_stage,
                         _stats=perf.n3_stats,
                     )
@@ -1969,6 +2053,7 @@ class AlgorithmRunner:
                         ctx, assignment, self.populations, ideal_pop, active_tolerance,
                         proposal_cut_indices,
                         county_array=self.county_array, county_bias=effective_bias,
+                        subunit_array=sub_bias_array, subunit_bias=sub_bias,
                     )
                 perf.proposed(_move_i, valid)
 

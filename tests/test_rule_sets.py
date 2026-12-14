@@ -388,19 +388,21 @@ def test_compliance_on_the_hand_made_plans():
     assert c.failing == ["whole"] and c.short_counties == ("Ash (1)",)
 
 
-def test_subunit_rule_counts_only_subunits_that_fit():
+def test_subunit_rule_counts_splits_beyond_what_size_needs():
     cid = np.zeros(6, dtype=int)
     pops = np.full(6, 10.0)
-    # Sub-unit 0 = units 0-1 (fits), 1 = units 2-5 (40 people: larger than
-    # one district of 30, so it must be split and is not counted).
+    # Sub-unit 0 = units 0-1 (fits one district), 1 = units 2-5 (40 people:
+    # larger than one district of 30, so it needs two and two are no excess).
+    # Rule 5 counted per piece; see tests/test_subunit_rule.py.
     sub = np.array([0, 0, 1, 1, 1, 1])
     ev = ComplianceEvaluator(WASSERMAN, pops, 2, 0.01, county_ids=cid,
                              subunit_ids=sub, subunit_names=["Ward A", "Ward B"])
     ok = ev.evaluate(np.array([0, 0, 0, 1, 1, 1]))
-    assert ok.subunit_splits == 0
+    assert ok.subunit_splits == 0 and ok.subunit_excess == 0
     bad = ev.evaluate(np.array([0, 1, 0, 0, 1, 1]))
-    assert bad.subunit_splits == 1
-    assert {c.key: c for c in bad.checks}["subunits"].detail == "Ward A"
+    assert bad.subunit_splits == 1 and bad.subunit_excess == 1
+    assert {c.key: c for c in bad.checks}["subunits"].detail == (
+        "Ward A +1 (2 districts, needs 1)")
 
 
 def test_house_compliance_uses_the_county_rule(runner, nc_compliant):
@@ -752,8 +754,10 @@ def test_the_old_wasserman_checkbox_moves_to_its_own_score():
         PRESET_MARKER: PRESET_VERSION,
         "county_splits": {"enabled": True, "weight_excess": 4,
                           "weight_unified": 6, "wasserman": True}})
+    # Rule 5's weight, new since, reads its default.
     assert preset["wasserman_rules"] == {"enabled": True, "weight_splits": 4,
-                                         "weight_shortfall": 6}
+                                         "weight_shortfall": 6,
+                                         "weight_subunits": 0.33}
     assert preset["county_splits"]["enabled"] is False
     assert any("wasserman_rules" in w for w in warnings)
     # Off, the key is dropped and Classic Splitting stays as it was.
